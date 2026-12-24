@@ -1,11 +1,16 @@
 #!/bin/sh
-# Builds vein and packs it as build/vein.app, with its icons and the script that runs its player. macOS only lets
-# an app with a reason string be found on the local network, which connecting an account needs.
+# Builds vein and packs it as build/vein.app, and build/vein.zip to share, with its icons, the script that runs its
+# player and the licenses of what Blood builds in. macOS only lets an app with a reason string be found on the local
+# network, which connecting an account needs.
 set -eu
 cd "$(dirname "$0")/.."
 app=build/vein.app
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses/blood"
 cp mac/player.sh mac/logo.svg "$app/Contents/Resources/"
+cp LICENSE "$app/Contents/Resources/licenses/"
+blood=$(dirname "$(realpath "$(command -v blood)")")
+cp "$blood/LICENSE" "$blood/THIRD-PARTY-NOTICES.md" "$blood/UNICODE-LICENSE.txt" "$app/Contents/Resources/licenses/blood/"
 icons=build/vein.iconset
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do
@@ -14,7 +19,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/vein.icns"
 blood build vein.main -o "$app/Contents/MacOS/vein"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -24,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>vein</string>
     <key>CFBundleIconFile</key><string>vein</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
@@ -35,4 +40,5 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 codesign --force --sign - "$app"
+ditto -c -k --keepParent "$app" build/vein.zip
 echo "$app"

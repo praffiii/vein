@@ -272,8 +272,9 @@ priv fn notice(s: State, c: Palette, mut v: ui.View<Msg>, title: str, body: str,
 priv fn library(s: State, c: Palette, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { h: .Fixed { pt: HEAD }, gap: 6.0 }) { mut v => head(s, c, mut v) }
     if s.browse.connecting { connect(s, c, mut v); return }
+    if s.searching() { tabs(s, c, mut v) }
     // A key of its own, so that each list starts at its top.
-    v.scroll("rows ${s.browse.opened}", ui.Box { h: .Fixed { pt: rows_height(s) } }) { mut v =>
+    v.scroll("rows ${s.browse.opened} ${s.browse.tab}", ui.Box { h: .Fixed { pt: rows_height(s) - if s.searching() { ROW } else { 0.0 } } }) { mut v =>
         let lists = s.shown_lists()
         for i in 0..lists.len() { list_row(s, i, lists[i], c, mut v) }
         let songs = s.shown_songs()
@@ -285,6 +286,17 @@ priv fn library(s: State, c: Palette, mut v: ui.View<Msg>) {
         }
         let status = s.status()
         if !status.is_empty() { note(mut v, "status", status, c) }
+    }
+}
+
+/// What of a search's results to show.
+priv fn tabs(s: State, c: Palette, mut v: ui.View<Msg>) {
+    v.row("tabs", ui.Box { h: .Fixed { pt: ROW }, gap: 4.0 }) { mut v =>
+        for (label, tab) in [("Songs", Tab.Songs), ("Artists", Tab.Artists), ("Albums", Tab.Albums)] {
+            let on = s.browse.tab == tab
+            text_button(mut v, label, label, c, if on { c.fill } else { ui.Color.clear() }, .ShowFound { tab })
+            if on { v.describe(0, "Selected") }
+        }
     }
 }
 
@@ -317,7 +329,7 @@ priv fn head(s: State, c: Palette, mut v: ui.View<Msg>) {
             font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(if s.browse.query.is_empty() { c.dim } else { c.ink })
             corners: .Capsule, bg: .Some(c.fill), pad: ui.Insets.xy(12.0, 6.0)
         })
-        let label = if opened.is_empty() { "Search songs and playlists" } else { "Search in ${s.playlist(opened).name}" }
+        let label = if opened.is_empty() { "Search your playlists and Spotify" } else { "Search in ${s.playlist(opened).name}" }
         // A key of its own, so that a new list starts with a new field.
         v.field("field $opened", label, s.browse.query, ui.FieldSpec { h: .Fixed { pt: ICON }, style: st }, |move text: str| -> Msg { .Type { text } })
     } else {
@@ -326,7 +338,7 @@ priv fn head(s: State, c: Palette, mut v: ui.View<Msg>) {
     if opened.is_empty() {
         icon_button(mut v, "add", "Add a copied playlist link", "plus", ICON, 14.0, c.ink, ui.Color.clear(), c, .Add)
     } else {
-        icon_button(mut v, "play", "Play this playlist", "play.fill", ICON, 12.0, c.ink, c.fill, c, .PlayList { id: opened.clone() })
+        icon_button(mut v, "play", "Play all of ${s.playlist(opened).name}", "play.fill", ICON, 12.0, c.ink, c.fill, c, .PlayList { id: opened.clone() })
     }
 }
 
@@ -343,7 +355,7 @@ priv fn queue(s: State, c: Palette, mut v: ui.View<Msg>) {
         page_title(mut v, "Queue", c)
     }
     v.scroll("queue", ui.Box { h: .Fixed { pt: ROWS_SHOWN * ROW } }) { mut v =>
-        let from = s.playlist(s.source.split(":")[s.source.split(":").len() - 1]).name
+        let from = s.playlist(id_of(s.source)).name
         for i in 0..s.queue.len() {
             let q = s.queue[i]
             if i == 0 && q.added { note(mut v, "added", "Added by you", c) }
@@ -355,7 +367,7 @@ priv fn queue(s: State, c: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn list_row(s: State, i: u64, list: Playlist, c: Palette, mut v: ui.View<Msg>) {
-    let playing = s.source == list.uri()
+    let playing = s.source == uri_of(list.id)
     let pinned = s.pinned(list.id)
     let hovered = v.hover_within(v.id_at("list", i))
     let end = if hovered { c.ink } else { ui.Color.clear() }
@@ -364,14 +376,24 @@ priv fn list_row(s: State, i: u64, list: Playlist, c: Palette, mut v: ui.View<Ms
         row_button(mut v, label, c, move msg)
         v.row("look", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
             v.decorative()
-            picture(mut v, s.cover(list.cover), 26.0, 7.0, c, if list.id == LIKED { "heart.fill" } else { "music.note" })
-            line(mut v, "name", list.name, INNER - 45.0 - if hovered { ICON * 2.0 } else { 0.0 }, 13.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
+            picture(mut v, s.cover(list.cover), 26.0, if list.id.starts_with(ARTIST) { 13.0 } else { 7.0 }, c, if list.id == LIKED { "heart.fill" } else { "music.note" })
+            v.row("names", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                two_names(mut v, list.name, list.detail, INNER - 45.0 - if hovered { ICON * 2.0 } else { 0.0 }, playing, c)
+            }
         }
         v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
             if pinned { icon_button(mut v, "remove", "Remove ${list.name}", "xmark", ICON, 11.0, end, ui.Color.clear(), c, .Remove { id: list.id.clone() }) }
             if s.logged_in() && list.id != LIKED { icon_button(mut v, "start", "Play ${list.name}", "play.fill", ICON, 12.0, end, ui.Color.clear(), c, .PlayList { id: list.id.clone() }) }
         }
     }
+}
+
+/// What a row is about, and `detail` in the room that is left of `room`.
+priv fn two_names(mut v: ui.View<Msg>, name: str, detail: str, room: f32, playing: bool, c: Palette) {
+    let face = if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    line(mut v, "name", name, room, 13.0, face, if playing { c.accent } else { c.ink })
+    let left = room - 6.0 - v.measure_text(name, ui.Font.sized(13.0, face))
+    if left > 30.0 && !detail.is_empty() { line(mut v, "detail", detail, left, 13.0, ui.FACE_REGULAR, c.dim) }
 }
 
 /// A song on one line. `msg` plays it. The button to put it in the queue takes the place of its length.
@@ -385,11 +407,7 @@ priv fn song_row(s: State, i: u64, song: Song, move msg: Msg, c: Palette, mut v:
             v.decorative()
             picture(mut v, s.cover(song.cover), 26.0, 6.0, c)
             v.row("names", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                let face = if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-                let room = INNER - 54.0 - TIME
-                line(mut v, "title", song.title, room, 13.0, face, if playing { c.accent } else { c.ink })
-                let left = room - 6.0 - v.measure_text(song.title, ui.Font.sized(13.0, face))
-                if left > 30.0 { line(mut v, "artist", song.artist, left, 13.0, ui.FACE_REGULAR, c.dim) }
+                two_names(mut v, song.title, song.artist, INNER - 54.0 - TIME, playing, c)
             }
             if !(hovered && can_add) { time(mut v, "length", clock(song.length), .Right, c) }
         }

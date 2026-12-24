@@ -7,7 +7,10 @@ const TWO_LISTS: str = "{\"total\":2,\"items\":[{\"id\":\"37i9dQZF1DXcBWIGoYBM5M
 const SONGS_1: str = "{\"total\":3,\"items\":[{\"item\":{\"uri\":\"spotify:track:1\",\"name\":\"Slow Orbit\",\"duration_ms\":200000,\"artists\":[{\"name\":\"North Pier\"}],\"album\":{\"name\":\"Satellites\",\"images\":[]}}},{\"item\":null}]}"
 const SONGS_2: str = "{\"total\":3,\"items\":[{\"item\":{\"uri\":\"spotify:track:3\",\"name\":\"ÉTOILE\",\"duration_ms\":1000,\"artists\":[{\"name\":\"Ada\"}],\"album\":null}}]}"
 
-fn hits(uri: str, name: str) -> str { "{\"tracks\":{\"items\":[null,{\"uri\":\"$uri\",\"name\":\"$name\",\"duration_ms\":1000,\"artists\":[]}]}}" }
+fn hits(uri: str, name: str) -> str { "{\"tracks\":{\"items\":[null,{\"uri\":\"$uri\",\"name\":\"$name\",\"duration_ms\":1000,\"artists\":[]}]},\"artists\":{\"items\":[{\"id\":\"A\",\"name\":\"North Pier\",\"images\":[]}]},\"albums\":$ALBUMS}" }
+
+const ALBUMS: str = "{\"total\":1,\"items\":[{\"id\":\"L\",\"name\":\"Satellites\",\"images\":[{\"url\":\"https://i.scdn.co/image/l\"}],\"artists\":[{\"name\":\"North Pier\"}],\"release_date\":\"2019-05-01\"}]}"
+const ALBUM_SONGS: str = "{\"total\":1,\"items\":[{\"uri\":\"spotify:track:1\",\"name\":\"Slow Orbit\",\"duration_ms\":200000,\"artists\":[{\"name\":\"North Pier\"}]}]}"
 
 /// The addresses vein asked Spotify for since the last time, without the common start.
 fn fetched() -> Vec<str> needs { Spy } {
@@ -87,11 +90,11 @@ test "a search finds own playlists and songs, and a late answer to an older sear
         s.update(.Type { text: "sun & moon" })
         assert fetched().is_empty()
         s.update(.Search)
-        assert fetched() == ["search?type=track&limit=10&q=sun%20%26%20moon"]
+        assert fetched() == ["search?type=track,artist,album&limit=10&q=sun%20%26%20moon"]
         s.update(.Type { text: "sun" })
         s.update(.Search)
         reply(mut s, 200, hits("spotify:track:old", "Old"))
-        assert s.shown_songs().is_empty() && fetched() == ["search?type=track&limit=10&q=sun"]
+        assert s.shown_songs().is_empty() && fetched() == ["search?type=track,artist,album&limit=10&q=sun"]
         reply(mut s, 200, hits("spotify:track:new", "New"))
         assert s.shown_songs()[0].uri == "spotify:track:new"
         assert s.shown_lists().len() == 1 && s.shown_lists()[0].name == "Sunday"
@@ -156,5 +159,36 @@ test "only the login vein started is taken" {
         assert fetched()[0].starts_with("https://accounts.spotify.com/api/tokenclient_id=$CLIENT&grant_type=authorization_code&code=C&code_verifier=")
         reply(mut s, 200, TOKENS)
         assert s.logged_in() && fetched() == ["me/playlists?limit=50&offset=0"]
+    }
+}
+
+test "a found artist opens to albums, an album to songs, and Back goes all the way to the search" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = with_library()?
+        s.update(.Type { text: "pier" })
+        s.update(.Search)
+        reply(mut s, 200, hits("spotify:track:1", "Slow Orbit"))
+        s.update(.ShowFound { tab: .Albums })
+        assert s.shown_songs().is_empty() && s.shown_lists() == [vein.Playlist { id: "album:L", name: "Satellites", cover: "https://i.scdn.co/image/l", detail: "North Pier" }]
+        s.update(.ShowFound { tab: .Artists })
+        assert s.shown_lists().len() == 1
+        let _ = Spy.asked()
+        s.update(.OpenList { id: "artist:A" })
+        assert fetched() == ["artists/A/albums?include_groups=album,single&limit=10&offset=0"]
+        reply(mut s, 200, ALBUMS)
+        assert s.shown_lists()[0].detail == "2019" && s.playlist("artist:A").name == "North Pier"
+        s.update(.PlayList { id: "artist:A" })
+        assert fetched() == ["me/player/play?device_id={\"context_uri\":\"spotify:artist:A\"}"]
+        reply(mut s, 204, "")
+        s.update(.OpenList { id: "album:L" })
+        assert fetched() == ["albums/L/tracks?limit=50&offset=0"]
+        reply(mut s, 200, ALBUM_SONGS)
+        assert s.shown_songs()[0].cover == "https://i.scdn.co/image/l"
+        s.update(.PlaySong { uri: "spotify:track:1" })
+        assert fetched() == ["me/player/play?device_id={\"context_uri\":\"spotify:album:L\",\"offset\":{\"uri\":\"spotify:track:1\"}}"]
+        s.update(.Back)
+        assert s.browse.opened == "artist:A"
+        s.update(.Back)
+        assert s.browse.opened == "" && s.browse.query == "pier" && s.shown_lists().len() == 1
     }
 }

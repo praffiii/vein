@@ -110,6 +110,8 @@ pub enum Msg {
     /// The search field holds this now.
     Type { text: str }
     Search
+    /// Shows the songs, artists or albums a search found.
+    ShowFound { tab: Tab }
     More
     /// Escape, and the button at the top left.
     Back
@@ -352,7 +354,9 @@ priv fn handle(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Random }
             Mac.ask(.Tell { command: .Volume { percent: to } })
         }
         .PlayList { id } => {
-            if id != LIKED { Mac.ask(.Tell { command: .PlayUri { uri: s.playlist(id).uri() } }) } else if s.songs() is .Some(at) {
+            // Spotify's player isn't said to know artists, but its Web API is.
+            if id.starts_with(ARTIST) { s.account.ask_first(.PlayFrom { list: id.clone(), uri: "" }) }
+            else if id != LIKED { Mac.ask(.Tell { command: .PlayUri { uri: uri_of(id) } }) } else if s.songs() is .Some(at) {
                 if !s.browse.lists[at].songs.is_empty() { s.play_song(s.browse.lists[at].songs[0].uri.clone()) }
             }
             s.fill()
@@ -380,6 +384,10 @@ priv fn handle(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Random }
         }
         .Search => {
             s.search()
+            s.fill()
+        }
+        .ShowFound { tab } => {
+            s.browse.tab = tab
             s.fill()
         }
         .More => {

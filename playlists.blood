@@ -1,5 +1,9 @@
-/// Pinned playlists: which Spotify links count as one, and the file they are kept in.
+/// Playlists and what else holds songs, and the pins: which Spotify links count, and the file they are kept in.
 namespace vein
+
+/// Albums and artists are shown like playlists. What their ids start with tells them apart.
+pub const ALBUM: str = "album:"
+pub const ARTIST: str = "artist:"
 
 @derive(std.Json, Eq, Show)
 pub struct Playlist {
@@ -7,10 +11,18 @@ pub struct Playlist {
     pub name: str
     /// Address of the cover, or empty when Spotify gave none.
     pub cover: str
+    /// Shown after the name: who an album is by, and its year.
+    pub detail: str = ""
 }
 
-/// The URI Spotify plays `p` by.
-pub fn Playlist.uri(p: Playlist) -> str { "spotify:playlist:${p.id}" }
+/// The URI Spotify plays the playlist, album or artist `id` by.
+pub fn uri_of(id: str) -> str { if id.starts_with(ALBUM) || id.starts_with(ARTIST) { "spotify:$id" } else { "$URI_PREFIX$id" } }
+
+/// The id of what Spotify plays by `uri`.
+pub fn id_of(uri: str) -> str {
+    for start in [URI_PREFIX, "spotify:"] { if uri.starts_with(start) { return uri[start.len()..uri.len()].clone() } }
+    ""
+}
 
 priv const URI_PREFIX: str = "spotify:playlist:"
 priv const LINK_PREFIX: str = "https://open.spotify.com/"

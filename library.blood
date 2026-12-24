@@ -29,10 +29,11 @@ pub struct Song {
     pub key: str
 }
 
-/// The songs of the playlist `id`, as far as they have been read.
+/// What `list` holds, as far as it has been read: songs, or an artist's albums.
 pub struct Songs {
-    pub id: str
+    pub list: Playlist
     pub songs: Vec<Song> = []
+    pub albums: Vec<Playlist> = []
     /// How many entries were read. Some hold no song.
     pub read: u64 = 0
     pub total: u64 = 0
@@ -52,7 +53,7 @@ pub enum Call {
     Playlists { from: u64 }
     Songs { list: str, from: u64 }
     Search { text: str }
-    /// Plays the playlist `list` from the song `uri` on.
+    /// Plays `list` from the song `uri` on, or from its start when that is empty.
     PlayFrom { list: str, uri: str }
     PlaySongs { uris: Vec<str> }
 }
@@ -88,10 +89,15 @@ pub fn Call.request(c: Call, login: Login, token: str, device: str) -> Request {
         .Playlists { from } => read("me/playlists?limit=50&offset=$from", token)
         .Songs { list, from } => {
             if list == LIKED { read("me/tracks?limit=50&offset=$from", token) }
+            else if list.starts_with(ALBUM) { read("albums/${list[ALBUM.len()..list.len()]}/tracks?limit=50&offset=$from", token) }
+            else if list.starts_with(ARTIST) { read("artists/${list[ARTIST.len()..list.len()]}/albums?include_groups=album,single&limit=10&offset=$from", token) }
             else { read("playlists/$list/items?limit=100&offset=$from&fields=${escaped(SONG_FIELDS)}", token) }
         }
-        .Search { text } => read("search?type=track&limit=10&q=${escaped(text)}", token)
-        .PlayFrom { list, uri } => play("{\"context_uri\":${std.json.encode("spotify:playlist:$list")},\"offset\":{\"uri\":${std.json.encode(uri)}}}", token, device)
+        .Search { text } => read("search?type=track,artist,album&limit=10&q=${escaped(text)}", token)
+        .PlayFrom { list, uri } => {
+            let offset = if uri.is_empty() { "" } else { ",\"offset\":{\"uri\":${std.json.encode(uri)}}" }
+            play("{\"context_uri\":${std.json.encode(uri_of(list))}$offset}", token, device)
+        }
         .PlaySongs { uris } => play("{\"uris\":${std.json.encode(uris)}}", token, device)
     }
 }
@@ -135,10 +141,29 @@ struct Entry { item: Option<SongEntry>, track: Option<SongEntry> }
 struct SongPage { total: u64, items: Vec<Entry> }
 
 @derive(std.Json)
+struct AlbumSongs { total: u64, items: Vec<SongEntry> }
+
+@derive(std.Json)
+struct AlbumEntry { id: str, name: str, images: Option<Vec<Image>>, artists: Vec<Artist> = [], release_date: str = "" }
+
+@derive(std.Json)
+struct AlbumPage { total: u64, items: Vec<Option<AlbumEntry>> }
+
+@derive(std.Json)
 struct Hits { items: Vec<Option<SongEntry>> }
 
 @derive(std.Json)
-struct SearchPage { tracks: Hits }
+struct ArtistHits { items: Vec<Option<ListEntry>> }
+
+@derive(std.Json)
+struct SearchPage { tracks: Hits, artists: ArtistHits, albums: AlbumPage }
+
+/// What a search on Spotify finds.
+pub struct Results {
+    pub songs: Vec<Song> = []
+    pub artists: Vec<Playlist> = []
+    pub albums: Vec<Playlist> = []
+}
 
 /// The smallest of `images`, which Spotify sorts from large to small.
 priv fn smallest(images: Option<Vec<Image>>) -> str {
@@ -146,14 +171,26 @@ priv fn smallest(images: Option<Vec<Image>>) -> str {
     ""
 }
 
-priv fn song_of(t: SongEntry) -> Song {
-    let artist = ""
-    for a in t.artists {
+priv fn names_of(artists: Vec<Artist>) -> str {
+    let out = ""
+    for a in artists {
         if a.name is .Some(name) {
-            if !artist.is_empty() { artist.push(", ") }
-            artist.push(name)
+            if !out.is_empty() { out.push(", ") }
+            out.push(name)
         }
     }
+    out
+}
+
+/// An album as a row. Under its artist, `by_artist` leaves the name out.
+priv fn album_of(a: AlbumEntry, by_artist: bool) -> Playlist {
+    let year = if a.release_date.len() >= 4 { a.release_date[0..4].clone() } else { "" }
+    let detail = if by_artist { year } else { names_of(a.artists) }
+    Playlist { id: "$ALBUM${a.id}", name: a.name.clone(), cover: smallest(a.images), detail }
+}
+
+priv fn song_of(t: SongEntry) -> Song {
+    let artist = names_of(t.artists)
     let album = ""
     let cover = ""
     if t.album is .Some(a) {
@@ -174,21 +211,40 @@ pub fn read_playlists(text: str) -> (Vec<Playlist>, u64) fails { std.json.Bad } 
     (out, page.total)
 }
 
-/// Adds a page of songs to `l`.
+/// Adds a page of what `l.list` holds.
 pub fn Songs.add(mut l: Songs, text: str) fails { std.json.Bad } {
-    let page = std.json.decode<SongPage>(text)?
-    for entry in page.items {
-        if entry.item is .Some(t) { l.songs.push(song_of(t)) } else if entry.track is .Some(t) { l.songs.push(song_of(t)) }
+    if l.list.id.starts_with(ALBUM) {
+        let page = std.json.decode<AlbumSongs>(text)?
+        // Spotify leaves the album out of its own songs.
+        for t in page.items { l.songs.push(Song { cover: l.list.cover.clone(), ..song_of(t) }) }
+        l.count(page.items.len(), page.total)
+    } else if l.list.id.starts_with(ARTIST) {
+        let page = std.json.decode<AlbumPage>(text)?
+        for entry in page.items { if entry is .Some(a) { l.albums.push(album_of(a, true)) } }
+        l.count(page.items.len(), page.total)
+    } else {
+        let page = std.json.decode<SongPage>(text)?
+        for entry in page.items {
+            if entry.item is .Some(t) { l.songs.push(song_of(t)) } else if entry.track is .Some(t) { l.songs.push(song_of(t)) }
+        }
+        l.count(page.items.len(), page.total)
     }
-    l.read += page.items.len()
+}
+
+/// Takes note of a page with `entries` out of `total`.
+priv fn Songs.count(mut l: Songs, entries: u64, total: u64) {
+    l.read += entries
     // An empty page is the end, whatever the total says.
-    l.total = if page.items.is_empty() { l.read } else { page.total }
+    l.total = if entries == 0 { l.read } else { total }
     l.started = true
 }
 
-pub fn read_search(text: str) -> Vec<Song> fails { std.json.Bad } {
-    let out: Vec<Song> = []
-    for hit in std.json.decode<SearchPage>(text)?.tracks.items { if hit is .Some(t) { out.push(song_of(t)) } }
+pub fn read_search(text: str) -> Results fails { std.json.Bad } {
+    let page = std.json.decode<SearchPage>(text)?
+    let out = Results {}
+    for hit in page.tracks.items { if hit is .Some(t) { out.songs.push(song_of(t)) } }
+    for hit in page.artists.items { if hit is .Some(a) { out.artists.push(Playlist { id: "$ARTIST${a.id}", name: a.name.clone(), cover: smallest(a.images) }) } }
+    for hit in page.albums.items { if hit is .Some(a) { out.albums.push(album_of(a, false)) } }
     out
 }
 

@@ -92,7 +92,7 @@ static NSDictionary *read_player(void) {
         @"length" : @(MAX(get('pDur', track).int32Value, 0) / 1000.0),
         @"position" : @(MAX(get('pPos', nil).doubleValue, 0)),
         @"volume" : @(MIN(MAX(get('pVol', nil).int32Value, 0), 100)),
-        @"paused" : @(state != 'kPSP'),
+        @"paused" : @((bool)(state != 'kPSP')),
         @"shuffle" : @((bool)get('pShu', nil).booleanValue),
         @"repeat" : @((bool)get('pRep', nil).booleanValue),
     };

@@ -200,6 +200,12 @@ void vein_look_up(const uint8_t *playlist_id, size_t n) {
 @interface VeinTarget : NSObject
 @end
 @implementation VeinTarget
+// The ui package answers macOS's quit request by closing the window, which would stop a logout.
+// Nothing is left to save: pins are written at once, and the player stops by itself.
+- (void)takeOverQuit:(NSNotification *)n {
+    (void)n;
+    [NSAppleEventManager.sharedAppleEventManager setEventHandler:self andSelector:@selector(quit) forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
+}
 - (void)quit { exit(0); }
 - (void)click:(NSStatusBarButton *)button {
     if (NSApp.currentEvent.type != NSEventTypeRightMouseUp) {
@@ -241,6 +247,8 @@ int32_t vein_start(void) {
     button.action = @selector(click:);
     [button sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseUp];
 
+    // Not earlier: AppKit sets its own handler while the app launches.
+    [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(takeOverQuit:) name:NSApplicationDidFinishLaunchingNotification object:nil];
     [NSApp addObserver:target forKeyPath:@"effectiveAppearance" options:NSKeyValueObservingOptionInitial context:NULL];
     return g_pipe[0];
 }

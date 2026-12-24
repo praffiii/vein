@@ -57,7 +57,7 @@ pub struct Options { pub shuffle: bool, pub repeat: str }
 pub struct Context { pub uri: str }
 
 @derive(std.Json)
-pub struct Item { pub decorations: Details }
+pub struct Item { pub uri: str, pub decorations: Details }
 
 @derive(std.Json)
 pub struct Details {

@@ -13,11 +13,14 @@ priv const NOTICE: f32 = 132.0
 priv const LIST_HEAD: f32 = 41.0
 priv const ROW: f32 = 46.0
 priv const HINT: f32 = 26.0
-/// More pins than this scroll.
+/// More rows than this scroll. The whole library always takes this much room, so that the panel
+/// keeps its size while the person looks around.
 priv const MAX_ROWS: u64 = 5
+priv const SEARCH: f32 = 44.0
 /// Room for the names beside the cover, and for a playlist's name beside its own.
 priv const NAMES: f32 = 210.0
-priv const PIN_NAME: f32 = 218.0
+priv const ROW_NAME: f32 = 184.0
+priv const LIST_NAME: f32 = 206.0
 priv const INNER: f32 = 312.0
 priv const THUMB_W: f32 = 20.0
 priv const THUMB_H: f32 = 14.0
@@ -43,18 +46,26 @@ priv fn ink(dark: bool, alpha: f64) -> ui.Color {
 
 /// The line under the playlists, or empty when there is nothing to say.
 priv fn hint_text(s: State) -> str {
-    if s.hint.is_empty() && s.pins.is_empty() { NOT_A_LINK.clone() } else { s.hint.clone() }
+    if !s.hint.is_empty() { return s.hint.clone() }
+    if s.logged_in() { s.status() } else if s.pins.is_empty() { NOT_A_LINK.clone() } else { "" }
 }
 
 priv fn has_playlists(s: State) -> bool { s.link is .Playing || s.link is .Stopped }
 
-priv fn list_height(s: State) -> f32 { std.num.min(s.pins.len(), MAX_ROWS).to_f32() * ROW }
+priv fn list_height(s: State) -> f32 {
+    if s.logged_in() { MAX_ROWS.to_f32() * ROW } else { std.num.min(s.pins.len(), MAX_ROWS).to_f32() * ROW }
+}
+
+priv fn library_height(s: State) -> f32 {
+    if s.browse.connecting { return NOTICE + GAP }
+    let hint = if s.logged_in() || !hint_text(s).is_empty() { HINT } else { 0.0 }
+    LIST_HEAD + list_height(s) + hint + if s.logged_in() { SEARCH } else { ROW }
+}
 
 pub fn panel_size(s: State) -> ui.app.Size {
     let top = if s.link is .Playing { COVER + SEEK + CONTROLS + VOLUME + GAP * 3.0 } else { NOTICE }
-    let hint = if hint_text(s).is_empty() { 0.0 } else { HINT }
-    let lists = if has_playlists(s) { GAP + LIST_HEAD + list_height(s) + hint } else { 0.0 }
-    ui.app.Size { w: WIDTH, h: PAD * 2.0 + top + lists }
+    let library = if has_playlists(s) { GAP + library_height(s) } else { 0.0 }
+    ui.app.Size { w: WIDTH, h: PAD * 2.0 + top + library }
 }
 
 /// Centered under the menu bar item, but never off the screen's right edge.
@@ -65,7 +76,7 @@ pub fn panel_origin(s: State) -> ui.app.Point {
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let c = palette(s.dark)
-    v.key(.Escape, ui.Mods {}, .Close)
+    v.key(.Escape, ui.Mods {}, .Back)
     let root = v.style(ui.Style { pad: ui.Insets.all(PAD), color: .Some(c.ink) })
     v.col("panel", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
         match s.link {
@@ -76,7 +87,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Unpaired => notice(s, c, mut v, "Connect your account", "In Spotify, on this Mac or your phone, open the list of devices and pick vein.", [("Open Spotify", .OpenSpotify), ("Paste another key", .UseKey)])
             .Failed => notice(s, c, mut v, "The player stopped", "Check your internet connection, then start it again.", [("Start again", .StartPlayer)])
         }
-        if has_playlists(s) { playlists(s, c, mut v) }
+        if has_playlists(s) { library(s, c, mut v) }
     }
 }
 
@@ -121,13 +132,13 @@ priv fn text_button(mut v: ui.View<Msg>, key: str, label: str, c: Palette, rest:
     v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, st, move msg)
 }
 
-/// A picture, or a note on a plain square until it has loaded.
-priv fn picture(mut v: ui.View<Msg>, image: ui.ImageId, size: f32, radius: f32, c: Palette) {
+/// A picture, or `symbol` on a plain square until it has loaded.
+priv fn picture(mut v: ui.View<Msg>, image: ui.ImageId, size: f32, radius: f32, c: Palette, symbol: str = "music.note") {
     let st = v.style(ui.Style { radius, clip_children: true, bg: .Some(c.fill) })
     v.stack("cover", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st }) { mut v =>
         v.decorative()
         if image.is_none() {
-            v.system_symbol("note", "music.note", size, size * 0.4, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.dim })
+            v.system_symbol("note", symbol, size, size * 0.4, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.dim })
         } else {
             v.image_styled("image", ui.Size { w: size, h: size }, image, v.style(ui.Style { radius }))
         }
@@ -143,7 +154,7 @@ priv fn slider(mut v: ui.View<Msg>, key: str, label: str, value: str, at: f32, w
     v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: THUMB_H } }) { mut v =>
         let owner = v.scope_id().child("action")
         let action = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()) })
-        v.button_box("action", label, .Fill, .Fill, action, forward)
+        v.button_box("action", label, .Fill, .Fill, action, forward.clone())
         v.describe(0, value)
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
             let to = ui.clamp01((ev.x - ev.rect.x - THUMB_W / 2.0) / (width - THUMB_W))
@@ -217,27 +228,39 @@ priv fn notice(s: State, c: Palette, mut v: ui.View<Msg>, title: str, body: str,
     v.col("notice", ui.Box { h: .Fixed { pt: NOTICE }, gap: 6.0 }) { mut v =>
         line(mut v, "title", title, INNER, 18.0, ui.FACE_SEMIBOLD, c.ink)
         let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(c.dim) })
-        v.text("body", if s.hint.is_empty() || has_playlists(s) { body } else { s.hint }, st)
+        v.text("body", if s.hint.is_empty() || (has_playlists(s) && !s.browse.connecting) { body } else { s.hint }, st)
         v.space()
         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            for (label, msg) in actions { text_button(mut v, label, label, c, c.fill, msg) }
+            for (label, msg) in actions { text_button(mut v, label, label, c, c.fill, msg.clone()) }
         }
     }
 }
 
-priv fn playlists(s: State, c: Palette, mut v: ui.View<Msg>) {
-    v.col("playlists", ui.Box {}) { mut v =>
+priv fn library(s: State, c: Palette, mut v: ui.View<Msg>) {
+    v.col("library", ui.Box {}) { mut v =>
         let rule = v.style(ui.Style { bg: .Some(c.track) })
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+        if s.browse.connecting { connect(s, c, mut v); return }
         v.row("head", ui.Box { h: .Fixed { pt: LIST_HEAD - 1.0 }, align: .End }) { mut v =>
-            v.row("line", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                line(mut v, "title", "Spotify playlists", INNER, 14.0, ui.FACE_SEMIBOLD, c.ink)
-                v.space()
-                text_button(mut v, "add", "Add playlist", c, ui.Color.clear(), .Add)
+            v.row("line", ui.Box { h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center }) { mut v => head(s, c, mut v) }
+        }
+        if s.logged_in() { search_field(s, c, mut v) }
+        // A key of its own, so that each list starts at its top.
+        v.scroll("rows ${s.browse.opened}", ui.Box { h: .Fixed { pt: list_height(s) } }) { mut v =>
+            let lists = s.shown_lists()
+            for i in 0..lists.len() { list_row(s, i, lists[i], c, mut v) }
+            let songs = s.shown_songs()
+            for i in 0..songs.len() { song_row(s, i, songs[i], c, mut v) }
+            if s.has_more() {
+                v.row("more", ui.Box { h: .Fixed { pt: ROW }, align: .Center, justify: .Center }) { mut v =>
+                    text_button(mut v, "action", "Show more", c, ui.Color.clear(), .More)
+                }
             }
         }
-        v.scroll("pins", ui.Box { h: .Fixed { pt: list_height(s) } }) { mut v =>
-            for i in 0..s.pins.len() { pin_row(s, i, c, mut v) }
+        if !s.logged_in() {
+            v.row("connect", ui.Box { h: .Fixed { pt: ROW }, align: .Center }) { mut v =>
+                text_button(mut v, "action", "Show all my playlists", c, c.fill, .Connect)
+            }
         }
         let hint = hint_text(s)
         if !hint.is_empty() {
@@ -248,23 +271,85 @@ priv fn playlists(s: State, c: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn pin_row(s: State, i: u64, c: Palette, mut v: ui.View<Msg>) {
-    let pin = s.pins[i]
-    let hovered = v.hover_within(v.scope_id().index(i))
-    v.stack_ix(i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
-        let play = v.style(ui.Style {
-            font: ui.Font.sized(0.0, 0), radius: 14.0
-            bg: .Some(ui.Color.clear()), hover_bg: .Some(c.fill), pressed_bg: .Some(c.press)
+priv fn connect(s: State, c: Palette, mut v: ui.View<Msg>) {
+    v.spacer("above", .Fill, .Fixed { pt: GAP })
+    if s.account.login.is_none() {
+        notice(s, c, mut v, "Show all your playlists", "On Spotify's page, create an app with Web API and the redirect URI ${REDIRECT}. Then copy its Client ID.", [("Open the page", .GetKey), ("Log in with it", .LogIn)])
+    } else {
+        notice(s, c, mut v, "Log in to Spotify", "vein needs your permission again to show your playlists.", [("Log in", .LogInAgain)])
+    }
+}
+
+/// The line above the rows: where the person is.
+priv fn head(s: State, c: Palette, mut v: ui.View<Msg>) {
+    let opened = s.browse.opened
+    if !opened.is_empty() {
+        icon_button(mut v, "back", "Back to all playlists", "chevron.left", 34.0, 14.0, c.ink, ui.Color.clear(), c, .Back)
+        line(mut v, "title", s.playlist(opened).name, LIST_NAME, 14.0, ui.FACE_SEMIBOLD, c.ink)
+        v.space()
+        icon_button(mut v, "play", "Play this playlist", "play.fill", 34.0, 14.0, c.ink, c.fill, c, .PlayList { id: opened.clone() })
+        return
+    }
+    v.spacer("inset", .Fixed { pt: 4.0 }, .Fill)
+    line(mut v, "title", "Spotify playlists", INNER, 14.0, ui.FACE_SEMIBOLD, c.ink)
+    v.space()
+    text_button(mut v, "add", "Add playlist", c, ui.Color.clear(), .Add)
+}
+
+priv fn search_field(s: State, c: Palette, mut v: ui.View<Msg>) {
+    v.row("search", ui.Box { h: .Fixed { pt: SEARCH }, align: .Center }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(if s.browse.query.is_empty() { c.dim } else { c.ink })
+            corners: .Capsule, bg: .Some(c.fill), pad: ui.Insets.xy(14.0, 7.0)
         })
-        v.button_box("play", "Play ${pin.name}", .Fill, .Fill, play, .Play { pin: i })
-        v.row("look", ui.Box { h: .Fill, gap: 11.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 42.0, bottom: 0.0 } }) { mut v =>
+        let label = if s.browse.opened.is_empty() { "Search songs and playlists" } else { "Search in this playlist" }
+        // A key of its own, so that a new list starts with a new field.
+        v.field("field ${s.browse.opened}", label, s.browse.query, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st }, |move text: str| -> Msg { .Type { text } })
+    }
+}
+
+priv fn list_row(s: State, i: u64, list: Playlist, c: Palette, mut v: ui.View<Msg>) {
+    let playing = s.source == list.uri()
+    let pinned = s.pinned(list.id)
+    let hovered = v.hover_within(v.id_at("list", i))
+    let end = if hovered { c.ink } else { ui.Color.clear() }
+    v.stack_at("list", i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+        let (label, msg): (str, Msg) = if s.logged_in() { ("Open ${list.name}", .OpenList { id: list.id.clone() }) } else { ("Play ${list.name}", .PlayList { id: list.id.clone() }) }
+        row_button(mut v, label, c, move msg)
+        v.row("look", ui.Box { h: .Fill, gap: 11.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.decorative()
-            picture(mut v, s.cover(pin.cover), 34.0, 9.0, c)
-            let playing = s.source == pin.uri()
-            line(mut v, "name", pin.name, PIN_NAME, 14.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
+            picture(mut v, s.cover(list.cover), 34.0, 9.0, c, if list.id == LIKED { "heart.fill" } else { "music.note" })
+            line(mut v, "name", list.name, ROW_NAME, 14.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
         }
         v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            icon_button(mut v, "remove", "Remove ${pin.name}", "xmark", 34.0, 12.0, if hovered { c.ink } else { ui.Color.clear() }, ui.Color.clear(), c, .Remove { pin: i })
+            if pinned { icon_button(mut v, "remove", "Remove ${list.name}", "xmark", 34.0, 12.0, end, ui.Color.clear(), c, .Remove { id: list.id.clone() }) }
+            if s.logged_in() && list.id != LIKED { icon_button(mut v, "start", "Play ${list.name}", "play.fill", 34.0, 13.0, end, ui.Color.clear(), c, .PlayList { id: list.id.clone() }) }
         }
     }
+}
+
+priv fn song_row(s: State, i: u64, song: Song, c: Palette, mut v: ui.View<Msg>) {
+    let playing = s.track.uri == song.uri
+    v.stack_at("song", i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+        row_button(mut v, "Play ${song.title} by ${song.artist}", c, .PlaySong { uri: song.uri.clone() })
+        v.row("look", ui.Box { h: .Fill, gap: 11.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            picture(mut v, s.cover(song.cover), 34.0, 6.0, c)
+            v.col("names", ui.Box { gap: 1.0 }) { mut v =>
+                line(mut v, "title", song.title, ROW_NAME, 14.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
+                line(mut v, "artist", song.artist, ROW_NAME, 12.0, ui.FACE_REGULAR, c.dim)
+            }
+            let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.dim) })
+            v.text("length", clock(song.length), st)
+        }
+    }
+}
+
+/// What a click on a whole row does.
+priv fn row_button(mut v: ui.View<Msg>, label: str, c: Palette, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0), radius: 14.0
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(c.fill), pressed_bg: .Some(c.press)
+    })
+    v.button_box("action", label, .Fill, .Fill, st, move msg)
 }

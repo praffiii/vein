@@ -45,20 +45,20 @@ fn now_playing(position: f64, paused: bool) -> vein.Request {
     .NowPlaying { title: "Slow Orbit", artist: "North Pier, Ada", length: 200.0, position, paused }
 }
 
-fn fresh() -> vein.State { vein.State { wake_fd: 0, pins_path: PINS.clone() } }
+fn fresh() -> vein.State { vein.State { wake_fd: 0, folder: "/home/vein" } }
 
-fn hear(mut s: vein.State, move event: vein.Event) needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock } {
+fn hear(mut s: vein.State, move event: vein.Event) needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     Spy.report(move event)
     s.update(.Wake)
 }
 
 test "a playing song is shown, counted on by the clock and never past its end" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, song())
         assert s.link == .Playing && s.volume == 64 && s.shuffle && !s.repeat
         assert s.track.album == "Satellites" && s.track.length == 200.0 && s.source == "spotify:playlist:$PIN"
-        assert Spy.asked() == [vein.Request.LoadCover { url: "https://i.scdn.co/image/a" }, .Title { text: "Slow Orbit – North Pier, Ada" }, now_playing(50.5, false)]
+        assert Spy.asked() == [vein.Request.LoadCover { url: "https://i.scdn.co/image/a", px: 192 }, .Title { text: "Slow Orbit – North Pier, Ada" }, now_playing(50.5, false)]
         assert s.position() == 50.5
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
         s.update(.Tick)
@@ -70,7 +70,7 @@ test "a playing song is shown, counted on by the clock and never past its end" {
 }
 
 test "pausing stops the clock where it was" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, song())
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
@@ -85,7 +85,7 @@ test "pausing stops the clock where it was" {
 }
 
 test "dragging the position moves only the bar until it is let go" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, song())
         let _ = Spy.asked()
@@ -97,7 +97,7 @@ test "dragging the position moves only the bar until it is let go" {
 }
 
 test "a click opens the panel, and losing focus or a second click closes it" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
         hear(mut s, click())
@@ -121,7 +121,7 @@ test "a click opens the panel, and losing focus or a second click closes it" {
 }
 
 test "a copied link is looked up, pinned once, played and removed" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         Spy.copy("not a link")
         s.update(.Add)
@@ -137,15 +137,15 @@ test "a copied link is looked up, pinned once, played and removed" {
         assert s.hint == "Coding focus is already here" && s.pins.len() == 1
 
         let _ = Spy.asked()
-        s.update(.Play { pin: 0 })
+        s.update(.PlayList { id: PIN.clone() })
         assert Spy.asked() == [tell(.PlayUri { uri: "spotify:playlist:$PIN" })]
-        s.update(.Remove { pin: 0 })
+        s.update(.Remove { id: PIN.clone() })
         assert s.pins.is_empty() && vein.load_playlists(PINS)?.is_empty()
     }
 }
 
 test "the title is cut between letters and is empty when nothing plays" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, song())
         s.track.title = "日本語のとても長い曲名日本語のとても長い曲名"
@@ -156,7 +156,7 @@ test "the title is cut between letters and is empty when nothing plays" {
 }
 
 test "the panel follows the player from its first run to a song" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         assert s.link == .Starting
         hear(mut s, .PlayerExit { code: 3 })
@@ -187,7 +187,7 @@ test "the panel follows the player from its first run to a song" {
 }
 
 test "media keys control the song, and do nothing before there is one" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, .Toggle)
         assert Spy.asked() == [vein.Request.Title { text: "" }]
@@ -206,7 +206,7 @@ test "media keys control the song, and do nothing before there is one" {
 }
 
 test "changes made elsewhere arrive one by one" {
-    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, song())
         let _ = Spy.asked()

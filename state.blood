@@ -14,6 +14,7 @@ pub enum Link {
 }
 
 pub struct Track {
+    pub uri: str = ""
     pub title: str = ""
     pub artist: str = ""
     pub album: str = ""
@@ -27,11 +28,16 @@ pub struct Track {
     pub paused: bool = true
 }
 
+/// A cover, whose image is none while it loads.
 pub struct Cover { pub url: str, pub image: ui.ImageId }
+
+/// A cover macOS has loaded that the window hasn't uploaded yet.
+pub struct Arrived { pub url: str, pub px: u64 }
 
 pub struct State {
     pub wake_fd: i32
-    pub pins_path: str
+    /// Where vein keeps its files.
+    pub folder: str
     pub pins: Vec<Playlist> = []
     /// Shown under the playlists, or instead of a notice's text, until the panel closes.
     pub hint: str = ""
@@ -49,8 +55,10 @@ pub struct State {
     pub seeking: Option<f64> = .None
 
     pub covers: Vec<Cover> = []
-    /// Covers macOS has loaded that the window hasn't uploaded yet.
-    pub arrived: Vec<str> = []
+    pub arrived: Vec<Arrived> = []
+
+    pub account: Account = Account {}
+    pub browse: Browse = Browse {}
 
     pub dark: bool = true
     pub open: bool = false
@@ -61,7 +69,7 @@ pub struct State {
     pub screen_right: f64 = 0.0
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Msg {
     Wake
     Tick
@@ -75,8 +83,20 @@ pub enum Msg {
     /// `to` is a share of the song. The player only hears the last one, when `done`.
     Seek { to: f64, done: bool }
     Volume { to: u64 }
-    Play { pin: u64 }
-    Remove { pin: u64 }
+    PlayList { id: str }
+    Remove { id: str }
+    OpenList { id: str }
+    PlaySong { uri: str }
+    /// The search field holds this now.
+    Type { text: str }
+    Search
+    More
+    /// Escape, and the button beside a playlist's name.
+    Back
+    /// Shows the steps to log in.
+    Connect
+    LogIn
+    LogInAgain
     Add
     OpenSpotify
     GetKey
@@ -116,18 +136,19 @@ pub fn State.cover(s: State, url: str) -> ui.ImageId {
     ui.ImageId.none()
 }
 
-pub fn State.uses_cover(s: State, url: str) -> bool {
-    if s.track.cover == url { return true }
-    for p in s.pins { if p.cover == url { return true } }
-    false
+/// The addresses of the covers on screen.
+pub fn State.covers_in_use(s: State) -> Vec<str> {
+    let out: Vec<str> = [s.track.cover.clone()]
+    for p in s.shown_lists() { out.push(p.cover.clone()) }
+    for song in s.shown_songs() { out.push(song.cover.clone()) }
+    out
 }
 
-priv fn load_cover(s: State, url: str) needs { Mac } {
-    if !url.is_empty() && s.cover(url).is_none() { Mac.ask(.LoadCover { url: url.clone() }) }
-}
-
-pub fn load_pin_covers(s: State) needs { Mac } {
-    for p in s.pins { load_cover(s, p.cover) }
+fn load_cover(mut s: State, url: str, px: u64) needs { Mac } {
+    if url.is_empty() { return }
+    for c in s.covers { if c.url == url { return } }
+    s.covers.push(Cover { url: url.clone(), image: ui.ImageId.none() })
+    Mac.ask(.LoadCover { url: url.clone(), px })
 }
 
 priv fn close(mut s: State) {
@@ -140,7 +161,7 @@ priv fn close(mut s: State) {
 
 /// Saves the pins, telling the person if that failed.
 priv fn save(mut s: State) needs { std.sys.Fs } {
-    try { save_playlists(s.pins_path, s.pins)? } catch { std.sys.IoError { .. } => s.hint = "Couldn't save your playlists" }
+    try { save_playlists("${s.folder}/playlists.json", s.pins)? } catch { std.sys.IoError { .. } => s.hint = "Couldn't save your playlists" }
 }
 
 priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs } {
@@ -152,7 +173,7 @@ priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs }
             s.anchor_y = y
             s.screen_right = right
             s.open = true
-            load_pin_covers(s)
+            s.refresh_library()
         }
         .Appearance { dark } => s.dark = dark
         .Heard { text } => if read_message(text) is .Some(message) { s.hear(message) }
@@ -161,12 +182,13 @@ priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs }
         .SetPaused { paused } => if paused != s.track.paused { play_pause(mut s) }
         .Skip { forward } => Mac.ask(.Tell { command: if forward { .Next } else { .Previous } })
         .SeekTo { seconds } => seek(mut s, seconds)
-        .Cover { url } => s.arrived.push(url)
+        .Cover { url, px } => s.arrived.push(Arrived { url, px })
+        .Answer { status, text } => s.answer(status, text)
+        .Returned { url } => s.returned(url)
         .Found { id, name, cover } => {
             for p in s.pins { if p.id == id { return } }
             s.hint = ""
             s.pins.push(Playlist { id, name, cover })
-            load_pin_covers(s)
             save(mut s)
         }
         .NotFound => s.hint = "Couldn't find that playlist. Is it private?"
@@ -193,13 +215,14 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
                 let d = i.decorations
                 s.link = .Playing
                 s.track = Track {
-                    title: d.identity.name.clone(), artist: i.artists(), cover: i.cover()
+                    uri: i.uri.clone(), title: d.identity.name.clone(), artist: i.artists(), cover: i.cover()
                     album: if d.parent is .Some(p) { p.entity.decorations.identity.name.clone() } else { "" }
                     length: if d.playback is .Some(p) { p.duration_ms / 1000.0 } else { 0.0 }
                     paused: status != "playing" && status != "buffering"
                 }
                 if position is .Some(p) { moved(mut s, p) }
-                load_cover(s, s.track.cover)
+                let cover = s.track.cover.clone()
+                load_cover(mut s, cover, COVER_PX)
             } else {
                 s.link = .Stopped
             }
@@ -221,6 +244,7 @@ priv fn receive_all(mut s: State) needs { Mac, std.sys.Fs } {
     while Mac.next() is .Some(event) { s.receive(event) }
     Mac.ask(.Title { text: s.menu_title() })
     show_playing(s)
+    s.fill()
 }
 
 priv fn show_playing(s: State) needs { Mac } {
@@ -246,7 +270,7 @@ priv fn seek(mut s: State, to: f64) needs { Mac } {
     Mac.ask(.Tell { command: .Seek { ms: (std.num.max(to, 0.0) * 1000.0).to_u64() } })
 }
 
-pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clock } {
+pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     s.now = std.sys.Clock.now()
     match msg {
         .Wake => receive_all(mut s)
@@ -275,11 +299,49 @@ pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clo
             s.volume = to
             Mac.ask(.Tell { command: .Volume { percent: to } })
         }
-        .Play { pin } => if pin < s.pins.len() { Mac.ask(.Tell { command: .PlayUri { uri: s.pins[pin].uri() } }) }
-        .Remove { pin } => {
-            try { let _ = s.pins.remove(pin)? } catch { std.NotFound { .. } => return }
+        .PlayList { id } => {
+            if id != LIKED { Mac.ask(.Tell { command: .PlayUri { uri: s.playlist(id).uri() } }) } else if s.songs() is .Some(at) {
+                if !s.browse.lists[at].songs.is_empty() { s.play_song(s.browse.lists[at].songs[0].uri.clone()) }
+            }
+            s.fill()
+        }
+        .Remove { id } => {
+            let kept: Vec<Playlist> = []
+            for p in s.pins { if p.id != id { kept.push(p.clone()) } }
+            s.pins = move kept
             save(mut s)
         }
+        .OpenList { id } => {
+            s.open_list(id)
+            s.fill()
+        }
+        .PlaySong { uri } => {
+            s.play_song(uri)
+            s.fill()
+        }
+        .Type { text } => {
+            s.browse.query = text.clone()
+            s.browse.typed_at = s.now
+            s.browse.limit = ROWS
+            s.browse.stuck = false
+            s.fill()
+        }
+        .Search => {
+            s.search()
+            s.fill()
+        }
+        .More => {
+            s.browse.limit += ROWS
+            s.browse.stuck = false
+            s.fill()
+        }
+        .Back => if s.back() { s.fill() } else { close(mut s) }
+        .Connect => s.browse.connecting = true
+        .LogIn => {
+            let client = Mac.clipboard().trim().clone()
+            if is_client_id(client) { s.log_in(client) } else { s.hint = "That isn't a Client ID. Copy it from your app's page first." }
+        }
+        .LogInAgain => if s.account.login is .Some(l) { s.log_in(l.client.clone()) }
         .Add => add_copied(mut s)
         .OpenSpotify => Mac.ask(.Open { url: "spotify:" })
         .GetKey => Mac.ask(.Open { url: DASHBOARD.clone() })

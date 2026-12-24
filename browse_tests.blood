@@ -1,0 +1,156 @@
+namespace vein.tests
+
+const CLIENT: str = "0123456789abcdef0123456789abcdef"
+const TOKENS: str = "{\"access_token\":\"T1\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"R2\"}"
+const TWO_LISTS: str = "{\"total\":2,\"items\":[{\"id\":\"37i9dQZF1DXcBWIGoYBM5M\",\"name\":\"Coding focus\",\"images\":null},{\"id\":\"b\",\"name\":\"Sunday\",\"images\":[{\"url\":\"https://i.scdn.co/image/big\"},{\"url\":\"https://i.scdn.co/image/small\"}]}]}"
+/// An entry without a song, as Spotify sends for one it removed, still counts as read.
+const SONGS_1: str = "{\"total\":3,\"items\":[{\"item\":{\"uri\":\"spotify:track:1\",\"name\":\"Slow Orbit\",\"duration_ms\":200000,\"artists\":[{\"name\":\"North Pier\"}],\"album\":{\"name\":\"Satellites\",\"images\":[]}}},{\"item\":null}]}"
+const SONGS_2: str = "{\"total\":3,\"items\":[{\"item\":{\"uri\":\"spotify:track:3\",\"name\":\"ÉTOILE\",\"duration_ms\":1000,\"artists\":[{\"name\":\"Ada\"}],\"album\":null}}]}"
+
+fn hits(uri: str, name: str) -> str { "{\"tracks\":{\"items\":[null,{\"uri\":\"$uri\",\"name\":\"$name\",\"duration_ms\":1000,\"artists\":[]}]}}" }
+
+/// The addresses vein asked Spotify for since the last time, without the common start.
+fn fetched() -> Vec<str> needs { Spy } {
+    let out: Vec<str> = []
+    for r in Spy.asked() { if r is .Fetch { url, body, .. } { out.push("${url.split("/v1/")[url.split("/v1/").len() - 1]}$body") } }
+    out
+}
+
+fn reply(mut s: vein.State, status: i64, text: str) needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    hear(mut s, .Answer { status, text: text.clone() })
+}
+
+/// Logged in, with the panel just opened.
+fn logged_in() -> vein.State needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home/vein")?
+    let s = fresh()
+    s.account.login = .Some(vein.Login { client: CLIENT.clone(), refresh: "R1" })
+    std.sys.Clock.TestControl.advance(std.time.seconds(1))
+    hear(mut s, click())
+    s
+}
+
+/// The same with both playlists read.
+fn with_library() -> vein.State needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random } fails { std.sys.IoError } {
+    let s = logged_in()?
+    reply(mut s, 200, TOKENS)
+    reply(mut s, 200, TWO_LISTS)
+    let _ = Spy.asked()
+    s
+}
+
+test "opening the panel gets a token, then the playlists, and keeps the new refresh token" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = logged_in()?
+        assert fetched() == ["https://accounts.spotify.com/api/tokenclient_id=$CLIENT&grant_type=refresh_token&refresh_token=R1"]
+        reply(mut s, 200, TOKENS)
+        assert vein.load_login("/home/vein/login.json")? == .Some(vein.Login { client: CLIENT.clone(), refresh: "R2" })
+        assert fetched() == ["me/playlists?limit=50&offset=0"]
+        reply(mut s, 200, TWO_LISTS)
+        assert fetched().is_empty()
+        let names: Vec<str> = []
+        for p in s.shown_lists() { names.push(p.name.clone()) }
+        assert names == ["Liked Songs", "Coding focus", "Sunday"] && s.shown_lists()[2].cover == "https://i.scdn.co/image/small"
+    }
+}
+
+test "a playlist's songs are searched to the last page and played inside the playlist" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = with_library()?
+        s.update(.OpenList { id: "b" })
+        reply(mut s, 200, SONGS_1)
+        reply(mut s, 200, SONGS_2)
+        let asked = fetched()
+        assert asked.len() == 2 && asked[0].starts_with("playlists/b/items?limit=100&offset=0") && asked[1].starts_with("playlists/b/items?limit=100&offset=2")
+        assert s.shown_songs().len() == 2 && s.status() == "3 songs"
+        s.update(.Type { text: " étoile " })
+        assert s.shown_songs().len() == 1 && s.shown_songs()[0].uri == "spotify:track:3"
+        s.update(.PlaySong { uri: "spotify:track:3" })
+        assert fetched() == ["me/player/play?device_id={\"context_uri\":\"spotify:playlist:b\",\"offset\":{\"uri\":\"spotify:track:3\"}}"]
+        // Escape clears the search, leaves the playlist, then closes the panel.
+        s.update(.Back)
+        assert s.browse.query == "" && s.browse.opened == "b"
+        s.update(.Back)
+        assert s.browse.opened == "" && s.open
+        s.update(.Back)
+        assert !s.open
+    }
+}
+
+test "a search finds own playlists and songs, and a late answer to an older search is dropped" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = with_library()?
+        s.update(.Type { text: "sun & moon" })
+        assert fetched().is_empty()
+        s.update(.Search)
+        assert fetched() == ["search?type=track&limit=10&q=sun%20%26%20moon"]
+        s.update(.Type { text: "sun" })
+        s.update(.Search)
+        reply(mut s, 200, hits("spotify:track:old", "Old"))
+        assert s.shown_songs().is_empty() && fetched() == ["search?type=track&limit=10&q=sun"]
+        reply(mut s, 200, hits("spotify:track:new", "New"))
+        assert s.shown_songs()[0].uri == "spotify:track:new"
+        assert s.shown_lists().len() == 1 && s.shown_lists()[0].name == "Sunday"
+        s.update(.PlaySong { uri: "spotify:track:new" })
+        assert fetched() == ["me/player/play?device_id={\"uris\":[\"spotify:track:new\"]}"]
+    }
+}
+
+test "a failing call is tried once more, then vein says so and waits for the person" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = with_library()?
+        s.update(.OpenList { id: "b" })
+        reply(mut s, 503, "")
+        assert fetched().len() == 2
+        reply(mut s, 503, "")
+        assert fetched().is_empty() && s.hint == "Spotify couldn't do that"
+        s.update(.Tick)
+        assert fetched().is_empty()
+
+        // Spotify's own playlists answer 404. They still play.
+        s.update(.OpenList { id: "x" })
+        reply(mut s, 404, "")
+        assert fetched().len() == 1 && s.status() == "Spotify doesn't show what's in its own playlists"
+        s.update(.PlayList { id: "x" })
+        assert Spy.asked().contains(tell(.PlayUri { uri: "spotify:playlist:x" }))
+    }
+}
+
+test "an old token is renewed, and a login Spotify ended asks for a new one" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = with_library()?
+        std.sys.Clock.TestControl.advance(std.time.seconds(3600))
+        s.update(.OpenList { id: "b" })
+        assert fetched() == ["https://accounts.spotify.com/api/tokenclient_id=$CLIENT&grant_type=refresh_token&refresh_token=R2"]
+        reply(mut s, 400, "{\"error\":\"invalid_grant\"}")
+        assert !s.logged_in() && s.browse.connecting && fetched().is_empty()
+        s.update(.LogInAgain)
+        assert Spy.asked().len() == 1
+    }
+}
+
+test "only the login vein started is taken" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/home/vein")?
+        let s = fresh()
+        Spy.copy("not a client id")
+        s.update(.LogIn)
+        assert Spy.asked().is_empty() && !s.hint.is_empty()
+        Spy.copy(CLIENT)
+        s.update(.LogIn)
+        let state = if s.account.attempt is .Some(a) { a.state.clone() } else { "" }
+        assert !state.is_empty()
+        assert Spy.asked().len() == 1
+        hear(mut s, .Returned { url: "vein-login://callback?code=C&state=other" })
+        assert fetched().is_empty() && !s.logged_in()
+        // The attempt is over, so its own answer comes too late.
+        hear(mut s, .Returned { url: "vein-login://callback?code=C&state=$state" })
+        assert fetched().is_empty()
+
+        s.update(.LogIn)
+        hear(mut s, .Returned { url: "vein-login://callback?code=C&state=$state" })
+        assert fetched()[0].starts_with("https://accounts.spotify.com/api/tokenclient_id=$CLIENT&grant_type=authorization_code&code=C&code_verifier=")
+        reply(mut s, 200, TOKENS)
+        assert s.logged_in() && fetched() == ["me/playlists?limit=50&offset=0"]
+    }
+}

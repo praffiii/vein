@@ -1,0 +1,348 @@
+/// Logging in to the Web API, and walking through playlists, their songs and search results.
+namespace vein
+
+pub struct Account {
+    pub login: Option<Login> = .None
+    pub attempt: Option<Attempt> = .None
+    pub token: str = ""
+    /// Clock time until which `token` is good.
+    pub token_until: u64 = 0
+    /// Calls go out one at a time. That keeps them in order and Spotify from turning vein away.
+    pub waiting: Vec<Call> = []
+    pub sent: Option<Call> = .None
+    /// Whether `sent` is a second try.
+    pub again: bool = false
+}
+
+/// Puts `call` before those already waiting.
+priv fn Account.ask_first(mut a: Account, call: Call) {
+    let calls: Vec<Call> = [call.clone()]
+    for c in a.waiting { calls.push(c.clone()) }
+    a.waiting = move calls
+}
+
+pub struct Browse {
+    pub library: Vec<Playlist> = []
+    pub library_read: u64 = 0
+    pub library_total: u64 = 0
+    /// Clock time of the first page of `library`, or 0 before it.
+    pub library_at: u64 = 0
+    /// Every playlist opened since `library_at`.
+    pub lists: Vec<Songs> = []
+    /// The playlist on screen, or empty for the whole library.
+    pub opened: str = ""
+    pub query: str = ""
+    pub typed_at: u64 = 0
+    pub found: Vec<Song> = []
+    pub found_for: str = ""
+    /// How many rows are on screen at most.
+    pub limit: u64 = ROWS
+    /// Whether the steps to log in are on screen.
+    pub connecting: bool = false
+    /// Spotify refused a page. vein asks again once the person does something.
+    pub stuck: bool = false
+}
+
+pub const ROWS: u64 = 60
+/// How long after the last letter vein searches.
+pub const TYPING_NS: u64 = 350_000_000
+priv const LIBRARY_LASTS_NS: u64 = 600_000_000_000
+/// Of the playlists a search finds, those before the songs.
+priv const MAX_FOUND_LISTS: u64 = 4
+priv const MAX_QUEUE: u64 = 100
+priv const OFFLINE: str = "Couldn't reach Spotify. Check your internet."
+
+pub fn State.logged_in(s: State) -> bool { if s.account.login is .Some(l) { !l.refresh.is_empty() } else { false } }
+
+/// What is typed, ready to compare.
+priv fn wanted(s: State) -> str { std.text.lower(s.browse.query.trim()) }
+
+pub fn State.songs(s: State) -> Option<u64> {
+    for i in 0..s.browse.lists.len() { if s.browse.lists[i].id == s.browse.opened { return .Some(i) } }
+    .None
+}
+
+/// The playlist with this id, wherever vein knows it from.
+pub fn State.playlist(s: State, id: str) -> Playlist {
+    if id == LIKED { return Playlist { id: LIKED.clone(), name: "Liked Songs", cover: "" } }
+    for p in s.pins { if p.id == id { return p.clone() } }
+    for p in s.browse.library { if p.id == id { return p.clone() } }
+    Playlist { id: id.clone(), name: "", cover: "" }
+}
+
+pub fn State.pinned(s: State, id: str) -> bool {
+    for p in s.pins { if p.id == id { return true } }
+    false
+}
+
+/// The playlists on screen: Liked Songs, the pins, then the rest of the library.
+pub fn State.shown_lists(s: State) -> Vec<Playlist> {
+    if !s.logged_in() { return s.pins.clone() }
+    let out: Vec<Playlist> = []
+    if !s.browse.opened.is_empty() { return out }
+    let wanted = wanted(s)
+    let most = if wanted.is_empty() { s.browse.limit } else { MAX_FOUND_LISTS }
+    if wanted.is_empty() || "liked songs".contains(wanted) { out.push(s.playlist(LIKED)) }
+    for p in s.pins {
+        if out.len() < most && (wanted.is_empty() || std.text.lower(p.name).contains(wanted)) { out.push(p.clone()) }
+    }
+    for p in s.browse.library {
+        if out.len() >= most { break }
+        if !s.pinned(p.id) && (wanted.is_empty() || std.text.lower(p.name).contains(wanted)) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// The songs on screen: those of the open playlist that match, or what Spotify found.
+pub fn State.shown_songs(s: State) -> Vec<Song> {
+    let out: Vec<Song> = []
+    let wanted = wanted(s)
+    if s.browse.opened.is_empty() { return if wanted.is_empty() { out } else { s.browse.found.clone() } }
+    if s.songs() is .Some(at) {
+        for song in s.browse.lists[at].songs {
+            if out.len() >= s.browse.limit { break }
+            if wanted.is_empty() || song.key.contains(wanted) { out.push(song.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether more rows can follow the ones on screen.
+pub fn State.has_more(s: State) -> bool {
+    if !s.logged_in() { return false }
+    if s.browse.opened.is_empty() {
+        return s.browse.query.trim().is_empty() && s.browse.limit < s.browse.library.len() + 1
+    }
+    if s.songs() is .Some(at) { return s.shown_songs().len() >= s.browse.limit && s.browse.limit < s.browse.lists[at].total }
+    false
+}
+
+/// The line under the rows when there is no hint.
+pub fn State.status(s: State) -> str {
+    if !s.logged_in() { return "" }
+    if s.browse.opened.is_empty() {
+        if s.browse.query.trim().is_empty() { return if s.browse.library_at == 0 { "Loading your playlists…" } else { "${s.browse.library_total} playlists" } }
+        if s.browse.found_for != s.browse.query.trim() || s.busy_searching() { return "Searching…" }
+        return if s.shown_songs().is_empty() && s.shown_lists().is_empty() { "Nothing found" } else { "" }
+    }
+    if s.songs() is .Some(at) {
+        let l = s.browse.lists[at]
+        if l.refused { return "Spotify doesn't show what's in its own playlists" }
+        if !l.started { return "Loading the songs…" }
+        if s.browse.query.trim().is_empty() { return if l.total == 1 { "1 song" } else { "${l.total} songs" } }
+        if !l.complete() { return "Searched ${l.read} of ${l.total} songs so far" }
+        if s.shown_songs().is_empty() { return "Nothing found" }
+    }
+    ""
+}
+
+priv fn State.busy_searching(s: State) -> bool {
+    if s.account.sent is .Some(c) { if c is .Search { .. } { return true } }
+    for c in s.account.waiting { if c is .Search { .. } { return true } }
+    false
+}
+
+/// Asks for whatever the screen still misses. Safe to call after any change.
+pub fn State.fill(mut s: State) needs { Mac, std.sys.Fs } {
+    if s.logged_in() && s.open {
+        // Songs of a playlist that was left are not worth waiting for.
+        let kept: Vec<Call> = []
+        for c in std.mem.take(mut s.account.waiting) {
+            if c is .Songs { list, .. } { if list != s.browse.opened { continue } }
+            kept.push(c.clone())
+        }
+        s.account.waiting = move kept
+        if s.browse.stuck { } else if next_page(s) is .Some(page) {
+            if s.account.sent != .Some(page.clone()) && !s.account.waiting.contains(page) { s.account.waiting.push(page.clone()) }
+        }
+    }
+    send_next(mut s)
+    for p in s.shown_lists() { load_cover(mut s, p.cover, ROW_COVER_PX) }
+    for song in s.shown_songs() { load_cover(mut s, song.cover, ROW_COVER_PX) }
+}
+
+priv fn next_page(s: State) -> Option<Call> {
+    let b = s.browse
+    if !b.opened.is_empty() {
+        let at = s.songs()?
+        let l = b.lists[at]
+        // A search has to see every song. Otherwise the rows on screen are enough.
+        let needed = !b.query.trim().is_empty() || l.songs.len() < b.limit
+        if !l.complete() && needed { return .Some(.Songs { list: l.id.clone(), from: l.read }) }
+    }
+    if b.library_at == 0 || b.library_read < b.library_total { return .Some(.Playlists { from: b.library_read }) }
+    .None
+}
+
+priv fn send_next(mut s: State) needs { Mac, std.sys.Fs } {
+    if !s.account.sent.is_none() || s.account.waiting.is_empty() { return }
+    let login = if s.account.login is .Some(l) { l.clone() } else { Login { client: "", refresh: "" } }
+    let call: Call = s.account.waiting[0].clone()
+    let needs_token = !(call is .LogIn { .. })
+    if needs_token && s.now >= s.account.token_until { call = .Refresh } else { let _ = s.account.waiting.remove(0) ?? Call.Refresh }
+    let device = try { std.sys.Fs.read_text("${s.folder}/soloist/.device_id")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    Mac.ask(call.request(login, s.account.token, device.trim()))
+    s.account.sent = .Some(move call)
+}
+
+/// Takes the answer to the call on its way. `status` is 0 when Spotify couldn't be reached.
+pub fn State.answer(mut s: State, status: i64, text: str) needs { Mac, std.sys.Fs } {
+    let sent = std.mem.replace(mut s.account.sent, Option<Call>.None)
+    if sent is .Some(call) {
+        if status >= 200 && status < 300 {
+            s.account.again = false
+            try { take(mut s, call, text)? } catch { std.json.Bad { .. } => s.hint = "Spotify sent something vein can't read" }
+        } else {
+            refused(mut s, call, status)
+        }
+    }
+    s.fill()
+}
+
+priv fn take(mut s: State, call: Call, text: str) needs { std.sys.Fs } fails { std.json.Bad } {
+    match call {
+        .LogIn { .. } | .Refresh => {
+            let t = std.json.decode<Tokens>(text)?
+            s.account.token = t.access_token.clone()
+            s.account.token_until = s.now + (t.expires_in * 9 / 10) * 1_000_000_000
+            if t.refresh_token is .Some(refresh) { keep_login(mut s, refresh) }
+        }
+        .Playlists { from } => {
+            let (page, total) = read_playlists(text)?
+            if from == 0 {
+                s.browse.library = []
+                s.browse.library_at = s.now
+            }
+            s.browse.library_read = if page.is_empty() { total } else { from + 50 }
+            s.browse.library_total = total
+            for p in page { s.browse.library.push(p.clone()) }
+        }
+        .Songs { list, .. } => {
+            for i in 0..s.browse.lists.len() { if s.browse.lists[i].id == list { s.browse.lists[i].add(text)? } }
+        }
+        .Search { text: asked } => {
+            let found = read_search(text)?
+            if asked == s.browse.query.trim() { s.browse.found = move found }
+        }
+        .PlayFrom { .. } | .PlaySongs { .. } => {}
+    }
+}
+
+/// Saves the login with the newest refresh token, or without one once Spotify no longer takes it.
+priv fn keep_login(mut s: State, refresh: str) needs { std.sys.Fs } {
+    if s.account.login is .Some(l) {
+        let login = Login { client: l.client.clone(), refresh: refresh.clone() }
+        try { std.sys.Fs.write_atomic("${s.folder}/login.json", std.json.encode(login))? } catch { std.sys.IoError { .. } => s.hint = "Couldn't save your login" }
+        s.account.login = .Some(move login)
+    }
+}
+
+priv fn refused(mut s: State, call: Call, status: i64) needs { std.sys.Fs } {
+    if call is .Songs { list, .. } {
+        if status == 404 || status == 403 {
+            for i in 0..s.browse.lists.len() { if s.browse.lists[i].id == list { s.browse.lists[i].refused = true } }
+            return
+        }
+    }
+    let is_login = call is .LogIn { .. } || call is .Refresh
+    if is_login && (status == 400 || status == 401) {
+        s.account.waiting = []
+        keep_login(mut s, "")
+        s.browse.connecting = true
+        s.hint = "Spotify ended the login. Log in again."
+        return
+    }
+    let passing = status == 0 || status == 401 || status >= 500
+    if passing && !s.account.again {
+        s.account.again = true
+        if status == 401 { s.account.token_until = 0 }
+        if !is_login || call is .LogIn { .. } { s.account.ask_first(call) }
+        return
+    }
+    s.account.again = false
+    s.account.waiting = []
+    // Without this, fill() would ask for the same page right away.
+    s.browse.stuck = true
+    s.hint = if status == 429 { "Spotify wants vein to wait a while" } else if status == 0 { OFFLINE.clone() } else { "Spotify couldn't do that" }
+}
+
+/// Reads the library again when it is old.
+pub fn State.refresh_library(mut s: State) {
+    s.browse.stuck = false
+    if s.browse.library_at == 0 || s.now - s.browse.library_at < LIBRARY_LASTS_NS { return }
+    s.browse.library_read = 0
+    s.browse.library_at = 0
+    let opened = s.browse.opened.clone()
+    s.browse.lists = []
+    if !opened.is_empty() { s.browse.lists.push(Songs { id: opened }) }
+}
+
+pub fn State.open_list(mut s: State, id: str) {
+    s.browse.stuck = false
+    s.browse.opened = id.clone()
+    s.browse.query = ""
+    s.browse.limit = ROWS
+    if !id.is_empty() && s.songs().is_none() { s.browse.lists.push(Songs { id: id.clone() }) }
+}
+
+/// Clears the search, else leaves the playlist. False when there is nothing to go back from.
+pub fn State.back(mut s: State) -> bool {
+    if s.browse.connecting { s.browse.connecting = false; s.hint = ""; return true }
+    if !s.browse.query.is_empty() { s.browse.query = ""; s.browse.limit = ROWS; return true }
+    if s.browse.opened.is_empty() { return false }
+    s.open_list("")
+    true
+}
+
+pub fn State.search(mut s: State) {
+    let text = s.browse.query.trim().clone()
+    if text.is_empty() || !s.browse.opened.is_empty() || text == s.browse.found_for { return }
+    s.browse.stuck = false
+    s.browse.found_for = text.clone()
+    let kept: Vec<Call> = []
+    for c in std.mem.take(mut s.account.waiting) { if !(c is .Search { .. }) { kept.push(c.clone()) } }
+    s.account.waiting = move kept
+    s.account.ask_first(.Search { text })
+}
+
+/// Plays `uri`, then what follows it on screen.
+pub fn State.play_song(mut s: State, uri: str) {
+    let list = s.browse.opened.clone()
+    if !list.is_empty() && list != LIKED {
+        s.account.ask_first(.PlayFrom { list, uri: uri.clone() })
+        return
+    }
+    let songs = if list == LIKED { s.browse.lists[s.songs() ?? 0].songs.clone() } else { s.browse.found.clone() }
+    let uris: Vec<str> = []
+    for song in songs {
+        if uris.len() >= MAX_QUEUE { break }
+        if !uris.is_empty() || song.uri == uri { uris.push(song.uri.clone()) }
+    }
+    if !uris.is_empty() { s.account.ask_first(.PlaySongs { uris }) }
+}
+
+/// Starts a login. macOS shows Spotify's page and `Returned` brings its answer.
+pub fn State.log_in(mut s: State, client: str) needs { Mac, std.sys.Random } {
+    let random = std.sys.Random.bytes(64) ?? []
+    if random.len() != 64 { s.hint = "Couldn't start the login"; return }
+    let attempt = Attempt {
+        client: client.clone(), verifier: std.enc.base64_str(random[0..48], .UrlNoPad), state: std.enc.base64_str(random[48..64], .UrlNoPad)
+    }
+    Mac.ask(.LogIn { url: login_page(attempt) })
+    s.hint = ""
+    s.account.attempt = .Some(move attempt)
+}
+
+/// Spotify's login page came back with `url`, empty when the person closed it.
+pub fn State.returned(mut s: State, url: str) needs { Mac, std.sys.Fs } {
+    s.open = true
+    let attempt = std.mem.replace(mut s.account.attempt, Option<Attempt>.None)
+    if attempt is .Some(a) {
+        let code = query_value(url, "code")
+        if code.is_empty() || query_value(url, "state") != a.state { s.hint = "The login didn't finish. Try again."; return }
+        s.account = Account { login: .Some(Login { client: a.client.clone(), refresh: "" }) }
+        s.account.waiting.push(.LogIn { code, verifier: a.verifier.clone() })
+        s.browse = Browse {}
+        s.fill()
+    }
+}

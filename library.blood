@@ -1,0 +1,208 @@
+/// The person's playlists and songs, and the calls to Spotify's Web API that read and play them.
+/// https://developer.spotify.com/documentation/web-api
+namespace vein
+
+/// The id vein gives Liked Songs, which are no playlist to Spotify.
+pub const LIKED: str = "liked"
+/// How Spotify's login page comes back to vein. Every Client ID has to have it as redirect URI.
+pub const REDIRECT: str = "vein-login://callback"
+priv const SCOPES: str = "playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state"
+priv const API: str = "https://api.spotify.com/v1"
+priv const SONG_FIELDS: str = "total,items(item(uri,name,duration_ms,artists(name),album(name,images)))"
+
+/// Kept in a file. `refresh` is empty once Spotify no longer takes it.
+@derive(std.Json, Eq, Show)
+pub struct Login { pub client: str, pub refresh: str }
+
+/// A login waiting for Spotify's page. `verifier` proves that the answer is for this one.
+pub struct Attempt { pub client: str, pub verifier: str, pub state: str }
+
+@derive(Eq, Show)
+pub struct Song {
+    pub uri: str
+    pub title: str
+    pub artist: str
+    pub cover: str
+    /// Seconds.
+    pub length: f64
+    /// What a search in a playlist looks through, in lower case.
+    pub key: str
+}
+
+/// The songs of the playlist `id`, as far as they have been read.
+pub struct Songs {
+    pub id: str
+    pub songs: Vec<Song> = []
+    /// How many entries were read. Some hold no song.
+    pub read: u64 = 0
+    pub total: u64 = 0
+    pub started: bool = false
+    /// Spotify doesn't tell what is in the playlists it makes itself.
+    pub refused: bool = false
+}
+
+pub fn Songs.complete(l: Songs) -> bool { l.refused || (l.started && l.read >= l.total) }
+
+@derive(Eq, Show)
+pub enum Call {
+    /// Trades the code from the login page for a login.
+    LogIn { code: str, verifier: str }
+    /// Gets a new access token. They last an hour.
+    Refresh
+    Playlists { from: u64 }
+    Songs { list: str, from: u64 }
+    Search { text: str }
+    /// Plays the playlist `list` from the song `uri` on.
+    PlayFrom { list: str, uri: str }
+    PlaySongs { uris: Vec<str> }
+}
+
+priv fn escaped(text: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, text, .Component)
+    out
+}
+
+pub fn login_page(a: Attempt) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str(a.verifier))
+    let challenge = std.enc.base64_str(hash, .UrlNoPad)
+    "https://accounts.spotify.com/authorize?response_type=code&client_id=${a.client}&redirect_uri=${escaped(REDIRECT)}&state=${a.state}&scope=${escaped(SCOPES)}&code_challenge_method=S256&code_challenge=$challenge"
+}
+
+/// The value of `name` in the address `url`, or empty.
+pub fn query_value(url: str, name: str) -> str {
+    let parts = url.split("?")
+    if parts.len() < 2 { return "" }
+    for pair in parts[1].split("&") {
+        if pair.starts_with("$name=") { return pair[name.len() + 1..pair.len()].clone() }
+    }
+    ""
+}
+
+/// The request that carries out `c`. `device` is the id of vein's player.
+pub fn Call.request(c: Call, login: Login, token: str, device: str) -> Request {
+    let client = login.client
+    match c {
+        .LogIn { code, verifier } => token_request("client_id=$client&grant_type=authorization_code&code=$code&code_verifier=$verifier&redirect_uri=${escaped(REDIRECT)}")
+        .Refresh => token_request("client_id=$client&grant_type=refresh_token&refresh_token=${escaped(login.refresh)}")
+        .Playlists { from } => read("me/playlists?limit=50&offset=$from", token)
+        .Songs { list, from } => {
+            if list == LIKED { read("me/tracks?limit=50&offset=$from", token) }
+            else { read("playlists/$list/items?limit=100&offset=$from&fields=${escaped(SONG_FIELDS)}", token) }
+        }
+        .Search { text } => read("search?type=track&limit=10&q=${escaped(text)}", token)
+        .PlayFrom { list, uri } => play("{\"context_uri\":${std.json.encode("spotify:playlist:$list")},\"offset\":{\"uri\":${std.json.encode(uri)}}}", token, device)
+        .PlaySongs { uris } => play("{\"uris\":${std.json.encode(uris)}}", token, device)
+    }
+}
+
+priv fn token_request(body: str) -> Request {
+    .Fetch { method: "POST", url: "https://accounts.spotify.com/api/token", token: "", body: body.clone() }
+}
+
+priv fn read(path: str, token: str) -> Request { .Fetch { method: "GET", url: "$API/$path", token: token.clone(), body: "" } }
+
+priv fn play(body: str, token: str, device: str) -> Request {
+    .Fetch { method: "PUT", url: "$API/me/player/play?device_id=$device", token: token.clone(), body: body.clone() }
+}
+
+@derive(std.Json)
+pub struct Tokens { pub access_token: str, pub expires_in: u64, pub refresh_token: Option<str> }
+
+@derive(std.Json)
+struct Image { url: str }
+
+@derive(std.Json)
+struct ListEntry { id: str, name: str, images: Option<Vec<Image>> }
+
+@derive(std.Json)
+struct ListPage { total: u64, items: Vec<Option<ListEntry>> }
+
+@derive(std.Json)
+struct Album { name: Option<str>, images: Option<Vec<Image>> }
+
+@derive(std.Json)
+struct Artist { name: Option<str> }
+
+@derive(std.Json)
+struct SongEntry { uri: str, name: str, duration_ms: f64 = 0.0, artists: Vec<Artist> = [], album: Option<Album> }
+
+/// A playlist's entry holds an `item`, one of Liked Songs a `track`.
+@derive(std.Json)
+struct Entry { item: Option<SongEntry>, track: Option<SongEntry> }
+
+@derive(std.Json)
+struct SongPage { total: u64, items: Vec<Entry> }
+
+@derive(std.Json)
+struct Hits { items: Vec<Option<SongEntry>> }
+
+@derive(std.Json)
+struct SearchPage { tracks: Hits }
+
+/// The smallest of `images`, which Spotify sorts from large to small.
+priv fn smallest(images: Option<Vec<Image>>) -> str {
+    if images is .Some(all) { if !all.is_empty() { return all[all.len() - 1].url.clone() } }
+    ""
+}
+
+priv fn song_of(t: SongEntry) -> Song {
+    let artist = ""
+    for a in t.artists {
+        if a.name is .Some(name) {
+            if !artist.is_empty() { artist.push(", ") }
+            artist.push(name)
+        }
+    }
+    let album = ""
+    let cover = ""
+    if t.album is .Some(a) {
+        album = a.name.clone() ?? ""
+        cover = smallest(a.images)
+    }
+    let key = std.text.lower("${t.name} $artist $album")
+    Song { uri: t.uri.clone(), title: t.name.clone(), artist, cover, length: t.duration_ms / 1000.0, key }
+}
+
+/// A page of playlists, and how many there are in all.
+pub fn read_playlists(text: str) -> (Vec<Playlist>, u64) fails { std.json.Bad } {
+    let page = std.json.decode<ListPage>(text)?
+    let out: Vec<Playlist> = []
+    for entry in page.items {
+        if entry is .Some(e) { out.push(Playlist { id: e.id.clone(), name: e.name.clone(), cover: smallest(e.images) }) }
+    }
+    (out, page.total)
+}
+
+/// Adds a page of songs to `l`.
+pub fn Songs.add(mut l: Songs, text: str) fails { std.json.Bad } {
+    let page = std.json.decode<SongPage>(text)?
+    for entry in page.items {
+        if entry.item is .Some(t) { l.songs.push(song_of(t)) } else if entry.track is .Some(t) { l.songs.push(song_of(t)) }
+    }
+    l.read += page.items.len()
+    // An empty page is the end, whatever the total says.
+    l.total = if page.items.is_empty() { l.read } else { page.total }
+    l.started = true
+}
+
+pub fn read_search(text: str) -> Vec<Song> fails { std.json.Bad } {
+    let out: Vec<Song> = []
+    for hit in std.json.decode<SearchPage>(text)?.tracks.items { if hit is .Some(t) { out.push(song_of(t)) } }
+    out
+}
+
+/// A Client ID is 32 hexadecimal digits.
+pub fn is_client_id(text: str) -> bool {
+    if text.len() != 32 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn load_login(path: str) -> Option<Login> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(path)? { return .None }
+    .Some(std.json.decode<Login>(std.sys.Fs.read_text(path)?)?)
+}

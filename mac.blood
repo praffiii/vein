@@ -17,7 +17,12 @@ pub enum Request {
     KeepVolume { percent: u64 }
     Open { url: str }
     LookUp { playlist: str }
-    LoadCover { url: str }
+    /// Loads a picture as a square of `px` by `px` pixels.
+    LoadCover { url: str, px: u64 }
+    /// A call to Spotify. `Answer` brings what came of it.
+    Fetch { method: str, url: str, token: str, body: str }
+    /// Shows Spotify's login page. `Returned` brings the address it ends at.
+    LogIn { url: str }
 }
 
 pub service Mac {
@@ -47,20 +52,27 @@ pub enum Event {
     Skip { forward: bool }
     SeekTo { seconds: f64 }
 
-    Cover { url: str }
+    Cover { url: str, px: u64 }
+    /// `status` is 0 when Spotify couldn't be reached.
+    Answer { status: i64, text: str }
+    /// Empty when the person closed the login page.
+    Returned { url: str }
     /// The playlist asked for with `LookUp`.
     Found { id: str, name: str, cover: str }
     NotFound
 }
 
 pub const COVER_PX: u64 = 192
-priv const MAX_EVENT: u64 = 65536
+/// For the pictures in the rows.
+pub const ROW_COVER_PX: u64 = 72
+priv const EVENT_ROOM: u64 = 4096
 priv const MAX_LINK: u64 = 1024
 
 pub extern service MacSys {
     /// Puts the item in the menu bar. Returns the descriptor that is readable while events wait.
     fn start() -> i32 = "vein_start"
-    /// Copies the oldest event's JSON into `out`. Returns its length, or 0 once there are none.
+    /// Copies the oldest event's JSON into `out`. Returns its length, or 0 once there are none. An
+    /// event longer than `out` stays, to be read with more room.
     fn next(mut out: [u8]) -> u64 = "vein_next"
     fn clipboard(mut out: [u8]) -> u64 = "vein_clipboard"
     fn set_title(title: [u8]) = "vein_set_title"
@@ -71,8 +83,10 @@ pub extern service MacSys {
     fn keep_volume(percent: u32) = "vein_keep_volume"
     fn open(url: [u8]) = "vein_open"
     fn look_up(playlist: [u8]) = "vein_look_up"
-    fn load_cover(url: [u8]) = "vein_load_cover"
-    /// Moves a loaded cover's `COVER_PX` square of RGBA8 into `out`. Returns 0 if there is none.
+    fn load_cover(url: [u8], px: u64) = "vein_load_cover"
+    fn fetch(method: [u8], url: [u8], token: [u8], body: [u8]) = "vein_fetch"
+    fn log_in(url: [u8]) = "vein_log_in"
+    /// Moves a loaded cover's square of RGBA8 into `out`. Returns 0 if there is none.
     fn take_cover(url: [u8], mut out: [u8]) -> u64 = "vein_take_cover"
 }
 
@@ -89,13 +103,21 @@ pub layer Mac.Live: Mac needs { MacSys } {
             .KeepVolume { percent } => MacSys.keep_volume(percent.to_u32())
             .Open { url } => MacSys.open(std.bytes.of_str(url))
             .LookUp { playlist } => MacSys.look_up(std.bytes.of_str(playlist))
-            .LoadCover { url } => MacSys.load_cover(std.bytes.of_str(url))
+            .LoadCover { url, px } => MacSys.load_cover(std.bytes.of_str(url), px)
+            .Fetch { method, url, token, body } => {
+                MacSys.fetch(std.bytes.of_str(method), std.bytes.of_str(url), std.bytes.of_str(token), std.bytes.of_str(body))
+            }
+            .LogIn { url } => MacSys.log_in(std.bytes.of_str(url))
         }
     }
 
     fn next() -> Option<Event> {
-        let bytes = Vec.filled<u8>(MAX_EVENT, 0)
+        let bytes = Vec.filled<u8>(EVENT_ROOM, 0)
         let n = MacSys.next(mut bytes)
+        if n > EVENT_ROOM {
+            bytes = Vec.filled<u8>(n, 0)
+            n = MacSys.next(mut bytes)
+        }
         if n == 0 { return .None }
         let event = try { .Some(std.json.decode<Event>(std.text.from_utf8_slice(bytes[0..n])?)?) } catch {
             std.Malformed { .. } => .None

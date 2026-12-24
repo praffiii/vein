@@ -1,12 +1,13 @@
 // The macOS half of vein: the menu bar item, the player's process and socket, and downloads. It holds no app state. Everything it learns goes to Blood as one JSON object per
 // event, read with vein_next() after the descriptor from vein_start() becomes readable.
+#import <AuthenticationServices/AuthenticationServices.h>
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
 #import <MediaPlayer/MediaPlayer.h>
 #include <fcntl.h>
 #include <unistd.h>
 
-enum { COVER_PX = 192, COVER_BYTES = COVER_PX * COVER_PX * 4, MAX_EVENT = 65536, MAX_DOWNLOAD = 8 << 20 };
+enum { MAX_DOWNLOAD = 8 << 20 };
 
 static NSMutableArray<NSData *> *g_events;
 static NSMutableDictionary<NSString *, NSData *> *g_covers;
@@ -21,7 +22,7 @@ static NSString *text_of(const uint8_t *s, size_t n) {
 
 static void push(NSDictionary *event) {
     NSData *json = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
-    if (!json || json.length > MAX_EVENT) return;
+    if (!json) return;
     [g_lock lock];
     [g_events addObject:json];
     // A full pipe already wakes Blood, which reads until the queue is empty.
@@ -153,43 +154,43 @@ static void download(NSURL *url, void (^done)(NSData *)) {
     }] resume];
 }
 
-// COVER_PX square of RGBA8, the image scaled to fill it.
-static NSData *cover_pixels(NSData *file) {
+// A square of side by side pixels in RGBA8, the image scaled to fill it.
+static NSData *cover_pixels(NSData *file, size_t side) {
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL);
     if (!source) return nil;
     NSDictionary *options = @{
         (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
-        (id)kCGImageSourceThumbnailMaxPixelSize : @(COVER_PX * 2),
+        (id)kCGImageSourceThumbnailMaxPixelSize : @(side * 2),
     };
     CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
     CFRelease(source);
     if (!image) return nil;
-    NSMutableData *pixels = [NSMutableData dataWithLength:COVER_BYTES];
+    NSMutableData *pixels = [NSMutableData dataWithLength:side * side * 4];
     CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(pixels.mutableBytes, COVER_PX, COVER_PX, 8, COVER_PX * 4, srgb,
+    CGContextRef ctx = CGBitmapContextCreate(pixels.mutableBytes, side, side, 8, side * 4, srgb,
                                              (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(srgb);
     if (ctx) {
-        CGFloat w = CGImageGetWidth(image), h = CGImageGetHeight(image), k = COVER_PX / MIN(w, h);
+        CGFloat w = CGImageGetWidth(image), h = CGImageGetHeight(image), k = side / MIN(w, h);
         CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-        CGContextDrawImage(ctx, CGRectMake((COVER_PX - w * k) / 2, (COVER_PX - h * k) / 2, w * k, h * k), image);
+        CGContextDrawImage(ctx, CGRectMake((side - w * k) / 2, (side - h * k) / 2, w * k, h * k), image);
         CGContextRelease(ctx);
     }
     CGImageRelease(image);
     return ctx ? pixels : nil;
 }
 
-void vein_load_cover(const uint8_t *address, size_t n) {
+void vein_load_cover(const uint8_t *address, size_t n, uint64_t px) {
     NSString *key = text_of(address, n);
     NSURL *url = [NSURL URLWithString:key];
     if (!url || !is_cover_url(url)) return;
     download(url, ^(NSData *file) {
-        NSData *pixels = file ? cover_pixels(file) : nil;
+        NSData *pixels = file ? cover_pixels(file, px) : nil;
         if (!pixels) return;
         [g_lock lock];
         g_covers[key] = pixels;
         [g_lock unlock];
-        push(@{ @"kind" : @"cover", @"url" : key });
+        push(@{ @"kind" : @"cover", @"url" : key, @"px" : @(px) });
     });
 }
 
@@ -218,6 +219,56 @@ void vein_look_up(const uint8_t *playlist_id, size_t n) {
         if (![name isKindOfClass:NSString.class]) return push(@{ @"kind" : @"not_found" });
         push(@{ @"kind" : @"found", @"id" : pid, @"name" : name, @"cover" : [cover isKindOfClass:NSString.class] ? cover : @"" });
     });
+}
+
+// ---- Spotify's Web API ----
+
+// Nothing of the person's account is written to a cache.
+static NSURLSession *api(void) {
+    static NSURLSession *session;
+    if (!session) session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
+    return session;
+}
+
+void vein_fetch(const uint8_t *method, size_t method_n, const uint8_t *url, size_t url_n,
+                const uint8_t *token, size_t token_n, const uint8_t *body, size_t body_n) {
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:text_of(url, url_n)]];
+    r.HTTPMethod = text_of(method, method_n);
+    r.timeoutInterval = 20;
+    if (token_n) [r setValue:[@"Bearer " stringByAppendingString:text_of(token, token_n)] forHTTPHeaderField:@"Authorization"];
+    if (body_n) {
+        r.HTTPBody = [NSData dataWithBytes:body length:body_n];
+        [r setValue:body[0] == '{' ? @"application/json" : @"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
+    }
+    [[api() dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        long status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
+        NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        push(@{ @"kind" : @"answer", @"status" : @(status), @"text" : text ?: @"" });
+    }] resume];
+}
+
+@interface VeinLogin : NSObject <ASWebAuthenticationPresentationContextProviding>
+@end
+@implementation VeinLogin
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session {
+    (void)session;
+    return NSApp.windows.firstObject;
+}
+@end
+
+// The person's own browser shows the page, so vein never sees the password, and closes it by itself.
+void vein_log_in(const uint8_t *address, size_t n) {
+    static ASWebAuthenticationSession *session;
+    static VeinLogin *login;
+    login = [[VeinLogin alloc] init];
+    session = [[ASWebAuthenticationSession alloc] initWithURL:[NSURL URLWithString:text_of(address, n)]
+                                                     callback:[ASWebAuthenticationSessionCallback callbackWithCustomScheme:@"vein-login"]
+                                            completionHandler:^(NSURL *back, NSError *error) {
+        (void)error;
+        push(@{ @"kind" : @"returned", @"url" : back.absoluteString ?: @"" });
+    }];
+    session.presentationContextProvider = login;
+    if (![session start]) push(@{ @"kind" : @"returned", @"url" : @"" });
 }
 
 // ---- Menu bar ----
@@ -289,19 +340,19 @@ int32_t vein_start(void) {
     return g_pipe[0];
 }
 
-// Copies the oldest event into out and returns its length, or returns 0 once there are none.
+// Copies the oldest event into out and returns its length, or returns 0 once there are none. An
+// event that doesn't fit stays, and its length is returned.
 size_t vein_next(uint8_t *out, size_t cap) {
     [g_lock lock];
     NSData *event = g_events.firstObject;
     if (event) {
-        [g_events removeObjectAtIndex:0];
+        if (event.length <= cap) [g_events removeObjectAtIndex:0];
     } else {
         char sink[256];
         while (read(g_pipe[0], sink, sizeof sink) > 0) {}
     }
     [g_lock unlock];
-    if (!event || event.length > cap) return 0;
-    memcpy(out, event.bytes, event.length);
+    if (event.length <= cap) memcpy(out, event.bytes, event.length);
     return event.length;
 }
 

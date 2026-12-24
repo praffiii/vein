@@ -69,7 +69,9 @@ pub fn main() -> u8 {
         if wake_fd < 0 { return 1 }
         // Until the first reading arrives, macOS may be asking the person to let vein control Spotify.
         let s = State { link: .Denied, wake_fd, pins_path: "$home/Library/Application Support/vein/playlists.json" }
-        try { s.pins = load_playlists(s.pins_path)? } catch { _ => s.hint = "Couldn't read your playlists" }
+        try { s.pins = load_playlists(s.pins_path)? } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.hint = "Couldn't read your playlists"
+        }
         run(mut s)
         0
     }

@@ -22,7 +22,6 @@ priv const INNER: f32 = 312.0
 priv const THUMB_W: f32 = 20.0
 priv const THUMB_H: f32 = 14.0
 
-@derive(Copy)
 struct Palette { ink: ui.Color, dim: ui.Color, track: ui.Color, fill: ui.Color, press: ui.Color, accent: ui.Color }
 
 priv fn palette(dark: bool) -> Palette {
@@ -128,8 +127,7 @@ priv fn picture(mut v: ui.View<Msg>, image: ui.ImageId, size: f32, radius: f32, 
         if image.is_none() {
             v.system_symbol("note", "music.note", size, size * 0.4, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.dim })
         } else {
-            let round = v.style(ui.Style { radius })
-            v.image_styled("image", ui.Size { w: size, h: size }, image, round)
+            v.image_styled("image", ui.Size { w: size, h: size }, image, v.style(ui.Style { radius }))
         }
     }
 }

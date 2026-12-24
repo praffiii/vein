@@ -31,6 +31,20 @@ The numbers show vein's worst run against the Spotify app's best, on one Mac: Ap
 - **Size** counts vein (2.6 MB) and the player it downloads from Spotify (25.6 MB).
 - **Start** is the time until vein's logo can be clicked, or until Spotify's window shows. Each app was started five times, and had been opened shortly before.
 
+### Storage
+
+Both apps save the songs you play, so that they don't have to download them again.
+
+| | vein | Spotify app |
+|---|--:|--:|
+| App | 28 MB | 460 MB |
+| Saved songs, covers and other data | 217 MB | 2,250 MB |
+| Total | 245 MB | 2,710 MB |
+
+This is one Mac in December 2026, with vein in use for a day and the Spotify app for longer, so vein's number will still grow. vein tells its player to keep 500 MB of songs at most, roughly 100 of them. That makes about 550 MB in all once it is full. The songs are in `~/Library/Caches/vein-soloist`. To free the space, quit vein and delete that folder.
+
+### What vein doesn't do
+
 The Spotify app also does much more. vein has no podcasts, lyrics, downloads for offline listening or recommendations, and it can only add songs to playlists, not remove or move them.
 
 ## How it plays

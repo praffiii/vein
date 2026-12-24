@@ -325,10 +325,12 @@ int32_t vein_start(void) {
     [VeinApplication sharedApplication];
     VeinTarget *target = [[VeinTarget alloc] init];
     g_target = target;
-    g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSStatusBarButton *button = g_item.button;
-    button.image = [NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"vein"];
-    button.imagePosition = NSImageLeading;
+    NSImage *logo = [[NSImage alloc] initWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"logo" ofType:@"svg"]];
+    logo.template = YES;
+    logo.accessibilityDescription = @"vein";
+    button.image = logo;
     button.target = target;
     button.action = @selector(click:);
     [button sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseUp];
@@ -356,7 +358,7 @@ size_t vein_next(uint8_t *out, size_t cap) {
     return event.length;
 }
 
-void vein_set_title(const uint8_t *title, size_t n) { g_item.button.title = text_of(title, n); }
+void vein_set_title(const uint8_t *title, size_t n) { g_item.button.toolTip = n ? text_of(title, n) : @"vein"; }
 
 size_t vein_clipboard(uint8_t *out, size_t cap) {
     NSData *text = [[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];

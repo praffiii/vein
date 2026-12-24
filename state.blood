@@ -127,7 +127,6 @@ pub enum Msg {
 /// A click on the menu bar item also takes focus from the panel, which closes it. A click this
 /// soon after belongs to that one and must not open the panel again.
 priv const SAME_CLICK_NS: u64 = 300_000_000
-priv const MAX_TITLE: u64 = 42
 priv const NOT_A_LINK: str = "Copy a playlist link in Spotify first"
 priv const NOT_A_KEY: str = "That isn't a key. Copy it from Spotify's page first."
 priv const DASHBOARD: str = "https://developer.spotify.com/dashboard"
@@ -144,13 +143,9 @@ pub fn State.position(s: State) -> f64 {
 /// The page on screen. Without a song there is no player to go back to and nothing comes next.
 pub fn State.shown_page(s: State) -> Page { if s.link is .Playing { s.page } else if s.link is .Stopped { .Library } else { .Player } }
 
-/// The text beside the menu bar icon.
+/// What the menu bar logo says when the pointer rests on it.
 pub fn State.menu_title(s: State) -> str {
-    if !(s.link is .Playing) { return "" }
-    let full = if s.track.artist.is_empty() { s.track.title.clone() } else { "${s.track.title} – ${s.track.artist}" }
-    if full.len() <= MAX_TITLE { return full }
-    let cut = full[0..full.floor_char_boundary(MAX_TITLE)].clone()
-    "${cut.trim()}…"
+    if !(s.link is .Playing) { "" } else if s.track.artist.is_empty() { s.track.title.clone() } else { "${s.track.title} – ${s.track.artist}" }
 }
 
 /// The image for `url`, or none while it loads.

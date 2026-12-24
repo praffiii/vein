@@ -144,12 +144,13 @@ test "a copied link is looked up, pinned once, played and removed" {
     }
 }
 
-test "the title is cut between letters and is empty when nothing plays" {
+test "the logo names the song, and nothing when nothing plays" {
     provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, song())
-        s.track.title = "日本語のとても長い曲名日本語のとても長い曲名"
-        assert s.menu_title() == "日本語のとても長い曲名日本語…"
+        assert s.menu_title() == "Slow Orbit – North Pier, Ada"
+        s.track.artist = ""
+        assert s.menu_title() == "Slow Orbit"
         hear(mut s, .PlayerExit { code: 1 })
         assert s.menu_title() == ""
     }

@@ -1,8 +1,10 @@
+<img src="mac/icon.svg" width="96" alt="">
+
 # vein
 
 A Spotify player for the macOS menu bar, written in [Blood](https://github.com/anomalyco/blood).
 
-The menu bar shows the current song. Click it for a small Liquid Glass player. Its two buttons at the bottom right open the queue, and your playlists with a search. Right-click it to quit vein. The keyboard's play, next and previous keys work too, once vein has played something.
+vein is a small logo in the menu bar. Rest the pointer on it to see the current song. Click it for a small Liquid Glass player. Its two buttons at the bottom right open the queue, and your playlists with a search. Right-click it to quit vein. The keyboard's play, next and previous keys work too, once vein has played something.
 
 vein plays the music itself, so the Spotify app can stay closed. The sound comes from [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window. vein downloads it from Spotify the first time and again when a build expires, which happens every 90 days.
 
@@ -57,5 +59,6 @@ The queue shows the songs you added first, then what follows in the playlist. Cl
 | `player.blood` | the messages to and from Soloist |
 | `mac.blood`, `mac/vein.m` | the menu bar item, the connection to Soloist, the login page and downloads |
 | `mac/player.sh` | downloads, updates and runs Soloist |
+| `mac/logo.svg`, `mac/icon.svg` | the logo in the menu bar and the app icon |
 
 Run `blood check`, `blood lint` and `blood test` after a change.

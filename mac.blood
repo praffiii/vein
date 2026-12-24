@@ -4,7 +4,7 @@ namespace vein
 /// Everything vein asks for without waiting for an answer. What comes of it arrives as an `Event`.
 @derive(Eq, Show)
 pub enum Request {
-    /// The text beside the menu bar icon.
+    /// What the menu bar logo says when the pointer rests on it.
     Title { text: str }
     Tell { command: Command }
     /// What macOS shows as playing. The keyboard's media keys go to the app that says this last.

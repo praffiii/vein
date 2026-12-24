@@ -70,9 +70,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("panel", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
         match s.link {
             .Playing => player(s, c, mut v)
-            .Stopped => notice(c, mut v, "Nothing is playing", "Play a song in Spotify, or pick a playlist.", "Open Spotify", .OpenSpotify)
-            .Closed => notice(c, mut v, "Spotify is closed", "vein controls the Spotify app, so it has to be open.", "Open Spotify", .OpenSpotify)
-            .Denied => notice(c, mut v, "vein can't control Spotify", "Turn on Spotify for vein in Privacy & Security, under Automation.", "Open System Settings", .OpenSettings)
+            .Stopped => notice(s, c, mut v, "Nothing is playing", "Pick a playlist to start.", [])
+            .Starting => notice(s, c, mut v, "Starting the player", "The first time, vein downloads it from Spotify. That's 11 MB.", [])
+            .NoKey => notice(s, c, mut v, "Get your Spotify key", "Generate a Soloist API key on Spotify's page and copy it. It needs Premium.", [("Open the page", .GetKey), ("Paste key", .UseKey)])
+            .Unpaired => notice(s, c, mut v, "Connect your account", "In Spotify, on this Mac or your phone, open the list of devices and pick vein.", [("Open Spotify", .OpenSpotify), ("Paste another key", .UseKey)])
+            .Failed => notice(s, c, mut v, "The player stopped", "Check your internet connection, then start it again.", [("Start again", .StartPlayer)])
         }
         if has_playlists(s) { playlists(s, c, mut v) }
     }
@@ -211,13 +213,15 @@ priv fn player(s: State, c: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn notice(c: Palette, mut v: ui.View<Msg>, title: str, body: str, action: str, move msg: Msg) {
+priv fn notice(s: State, c: Palette, mut v: ui.View<Msg>, title: str, body: str, actions: Vec<(str, Msg)>) {
     v.col("notice", ui.Box { h: .Fixed { pt: NOTICE }, gap: 6.0 }) { mut v =>
         line(mut v, "title", title, INNER, 18.0, ui.FACE_SEMIBOLD, c.ink)
         let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(c.dim) })
-        v.text("body", body, st)
+        v.text("body", if s.hint.is_empty() || has_playlists(s) { body } else { s.hint }, st)
         v.space()
-        text_button(mut v, "action", action, c, c.fill, move msg)
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            for (label, msg) in actions { text_button(mut v, label, label, c, c.fill, msg) }
+        }
     }
 }
 
@@ -227,7 +231,7 @@ priv fn playlists(s: State, c: Palette, mut v: ui.View<Msg>) {
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
         v.row("head", ui.Box { h: .Fixed { pt: LIST_HEAD - 1.0 }, align: .End }) { mut v =>
             v.row("line", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                line(mut v, "title", "Playlists", INNER, 14.0, ui.FACE_SEMIBOLD, c.ink)
+                line(mut v, "title", "Spotify playlists", INNER, 14.0, ui.FACE_SEMIBOLD, c.ink)
                 v.space()
                 text_button(mut v, "add", "Add playlist", c, ui.Color.clear(), .Add)
             }

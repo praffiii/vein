@@ -2,7 +2,16 @@
 namespace vein
 
 @derive(Copy, Eq, Show)
-pub enum Link { Closed, Denied, Stopped, Playing }
+pub enum Link {
+    Starting
+    /// The player has no key yet.
+    NoKey
+    /// The player isn't connected to a Spotify account yet.
+    Unpaired
+    Failed
+    Stopped
+    Playing
+}
 
 pub struct Track {
     pub title: str = ""
@@ -11,8 +20,9 @@ pub struct Track {
     pub cover: str = ""
     /// Seconds, as are all times here.
     pub length: f64 = 0.0
-    /// The position when it was read, at clock time `read_at`.
+    /// The position when it was read, at clock time `read_at`, and how fast it moves.
     pub position: f64 = 0.0
+    pub speed: f64 = 0.0
     pub read_at: u64 = 0
     pub paused: bool = true
 }
@@ -23,11 +33,13 @@ pub struct State {
     pub wake_fd: i32
     pub pins_path: str
     pub pins: Vec<Playlist> = []
-    /// Shown under the playlists until the panel closes.
+    /// Shown under the playlists, or instead of a notice's text, until the panel closes.
     pub hint: str = ""
 
-    pub link: Link = .Closed
+    pub link: Link = .Starting
     pub track: Track = Track {}
+    /// The URI of what is played from, such as a playlist.
+    pub source: str = ""
     pub volume: u64 = 0
     pub shuffle: bool = false
     pub repeat: bool = false
@@ -60,14 +72,16 @@ pub enum Msg {
     Previous
     Shuffle
     Repeat
-    /// `to` is a share of the song. Spotify only hears the last one, when `done`.
+    /// `to` is a share of the song. The player only hears the last one, when `done`.
     Seek { to: f64, done: bool }
     Volume { to: u64 }
     Play { pin: u64 }
     Remove { pin: u64 }
     Add
     OpenSpotify
-    OpenSettings
+    GetKey
+    UseKey
+    StartPlayer
 }
 
 /// A click on the menu bar item also takes focus from the panel, which closes it. A click this
@@ -75,12 +89,16 @@ pub enum Msg {
 priv const SAME_CLICK_NS: u64 = 300_000_000
 priv const MAX_TITLE: u64 = 42
 priv const NOT_A_LINK: str = "Copy a playlist link in Spotify first"
+priv const NOT_A_KEY: str = "That isn't a key. Copy it from Spotify's page first."
+priv const DASHBOARD: str = "https://developer.spotify.com/dashboard"
+/// Real keys are 37 letters. This only keeps out other text on the clipboard.
+priv const MIN_KEY: u64 = 20
 
 /// Seconds into the song at `s.now`, counted on from the last reading.
 pub fn State.position(s: State) -> f64 {
     if s.seeking is .Some(at) { return at }
-    let played = if s.track.paused || s.now < s.track.read_at { 0.0 } else { (s.now - s.track.read_at).to_f64() / 1e9 }
-    std.num.min(s.track.position + played, s.track.length)
+    let since = if s.now < s.track.read_at { 0.0 } else { (s.now - s.track.read_at).to_f64() / 1e9 }
+    std.num.min(s.track.position + since * s.track.speed, s.track.length)
 }
 
 /// The text beside the menu bar icon.
@@ -125,7 +143,7 @@ priv fn save(mut s: State) needs { std.sys.Fs } {
     try { save_playlists(s.pins_path, s.pins)? } catch { std.sys.IoError { .. } => s.hint = "Couldn't save your playlists" }
 }
 
-pub fn State.receive(mut s: State, move event: Event, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs } {
     match move event {
         .Click { x, y, right } => {
             if s.open { close(mut s); return }
@@ -134,23 +152,11 @@ pub fn State.receive(mut s: State, move event: Event, mut cmds: ui.Cmds<Msg>) ne
             s.anchor_y = y
             s.screen_right = right
             s.open = true
-            // Volume, shuffle and repeat change without a notification.
-            Mac.ask(.Refresh)
             load_pin_covers(s)
         }
-        .Quit => cmds.quit()
         .Appearance { dark } => s.dark = dark
-        .Closed => s.link = .Closed
-        .Denied => s.link = .Denied
-        .Stopped => s.link = .Stopped
-        .Playing { title, artist, album, cover, length, position, volume, paused, shuffle, repeat } => {
-            s.link = .Playing
-            s.track = Track { title, artist, album, cover, length, position, read_at: s.now, paused }
-            s.volume = volume
-            s.shuffle = shuffle
-            s.repeat = repeat
-            load_cover(s, s.track.cover)
-        }
+        .Heard { text } => if read_message(text) is .Some(message) { s.hear(message) }
+        .PlayerExit { code } => s.link = if code == 3 { .NoKey } else { .Failed }
         .Cover { url } => s.arrived.push(url)
         .Found { id, name, cover } => {
             for p in s.pins { if p.id == id { return } }
@@ -163,35 +169,79 @@ pub fn State.receive(mut s: State, move event: Event, mut cmds: ui.Cmds<Msg>) ne
     }
 }
 
+priv fn moved(mut s: State, p: Position) {
+    s.track.position = p.position_ms / 1000.0
+    s.track.speed = p.speed
+    s.track.read_at = s.now
+}
+
+priv fn State.hear(mut s: State, message: Message) needs { Mac } {
+    match message {
+        .AuthState { logged_in } => {
+            if !logged_in { s.link = .Unpaired } else if !(s.link is .Playing) { s.link = .Stopped }
+        }
+        .PlaybackState { status, item, context, position, volume, options } => {
+            s.volume = volume
+            s.shuffle = options.shuffle
+            s.repeat = options.repeat != "off"
+            s.source = if context is .Some(c) { c.uri.clone() } else { "" }
+            if item is .Some(i) {
+                let d = i.decorations
+                s.link = .Playing
+                s.track = Track {
+                    title: d.identity.name.clone(), artist: i.artists(), cover: i.cover()
+                    album: if d.parent is .Some(p) { p.entity.decorations.identity.name.clone() } else { "" }
+                    length: if d.playback is .Some(p) { p.duration_ms / 1000.0 } else { 0.0 }
+                    paused: status != "playing" && status != "buffering"
+                }
+                if position is .Some(p) { moved(mut s, p) }
+                load_cover(s, s.track.cover)
+            } else {
+                s.link = .Stopped
+            }
+        }
+        .VolumeChanged { volume } => {
+            s.volume = volume
+            Mac.ask(.KeepVolume { percent: volume })
+        }
+        .OptionsChanged { options } => {
+            s.shuffle = options.shuffle
+            s.repeat = options.repeat != "off"
+        }
+        .PositionSync { position } => moved(mut s, position)
+    }
+}
+
 /// Takes in every waiting event, then brings the menu bar title up to date.
-priv fn receive_all(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
-    while Mac.next() is .Some(event) { s.receive(event, mut cmds) }
+priv fn receive_all(mut s: State) needs { Mac, std.sys.Fs } {
+    while Mac.next() is .Some(event) { s.receive(event) }
     Mac.ask(.Title { text: s.menu_title() })
 }
 
-pub fn State.update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs, std.sys.Clock } {
+pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clock } {
     s.now = std.sys.Clock.now()
     match msg {
-        .Wake => receive_all(mut s, mut cmds)
+        .Wake => receive_all(mut s)
         .Tick => {}
         .Focus { on } => if s.focused && !on { close(mut s) } else { s.focused = on }
         .Close => close(mut s)
         .PlayPause => {
-            // Shown at once. Spotify's notification then confirms or corrects it.
+            // Shown at once. The player's answer then confirms or corrects it.
             s.track.position = s.position()
             s.track.read_at = s.now
             s.track.paused = !s.track.paused
-            Mac.ask(.PlayPause)
+            s.track.speed = if s.track.paused { 0.0 } else { 1.0 }
+            Mac.ask(.Tell { command: if s.track.paused { .Pause } else { .Play } })
         }
-        .Next => Mac.ask(.NextTrack)
-        .Previous => Mac.ask(.PreviousTrack)
+        .Next => Mac.ask(.Tell { command: .Next })
+        .Previous => Mac.ask(.Tell { command: .Previous })
         .Shuffle => {
             s.shuffle = !s.shuffle
-            Mac.ask(.Shuffle { on: s.shuffle })
+            Mac.ask(.Tell { command: .Shuffle { on: s.shuffle } })
         }
         .Repeat => {
             s.repeat = !s.repeat
-            Mac.ask(.Repeat { on: s.repeat })
+            Mac.ask(.Tell { command: .Repeat { on: s.repeat } })
         }
         .Seek { to, done } => {
             let at = to * s.track.length
@@ -199,24 +249,42 @@ pub fn State.update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac,
                 s.seeking = .None
                 s.track.position = at
                 s.track.read_at = s.now
-                Mac.ask(.Seek { seconds: at })
+                Mac.ask(.Tell { command: .Seek { ms: (at * 1000.0).to_u64() } })
             } else {
                 s.seeking = .Some(at)
             }
         }
         .Volume { to } => {
             s.volume = to
-            Mac.ask(.Volume { percent: to })
+            Mac.ask(.Tell { command: .Volume { percent: to } })
         }
-        .Play { pin } => if pin < s.pins.len() { Mac.ask(.Play { uri: s.pins[pin].uri() }) }
+        .Play { pin } => if pin < s.pins.len() { Mac.ask(.Tell { command: .PlayUri { uri: s.pins[pin].uri() } }) }
         .Remove { pin } => {
             try { let _ = s.pins.remove(pin)? } catch { std.NotFound { .. } => return }
             save(mut s)
         }
         .Add => add_copied(mut s)
-        .OpenSpotify => Mac.ask(.OpenSpotify)
-        .OpenSettings => Mac.ask(.OpenSettings)
+        .OpenSpotify => Mac.ask(.Open { url: "spotify:" })
+        .GetKey => Mac.ask(.Open { url: DASHBOARD.clone() })
+        .UseKey => {
+            let key = Mac.clipboard().trim().clone()
+            if !could_be_key(key) { s.hint = NOT_A_KEY.clone(); return }
+            s.hint = ""
+            s.link = .Starting
+            Mac.ask(.SetUpPlayer { key })
+        }
+        .StartPlayer => {
+            s.link = .Starting
+            Mac.ask(.StartPlayer)
+        }
     }
+}
+
+/// Soloist takes printable ASCII without spaces.
+priv fn could_be_key(text: str) -> bool {
+    if text.len() < MIN_KEY || text.starts_with("http") { return false }
+    for i in 0..text.len() { if text.byte(i) <= ' ' || text.byte(i) > '~' { return false } }
+    true
 }
 
 priv fn add_copied(mut s: State) needs { Mac } {

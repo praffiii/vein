@@ -6,17 +6,14 @@ namespace vein
 pub enum Request {
     /// The text beside the menu bar icon.
     Title { text: str }
-    Refresh
-    PlayPause
-    NextTrack
-    PreviousTrack
-    Seek { seconds: f64 }
-    Shuffle { on: bool }
-    Repeat { on: bool }
-    Volume { percent: u64 }
-    Play { uri: str }
-    OpenSpotify
-    OpenSettings
+    Tell { command: Command }
+    /// Runs the player with the key it already has.
+    StartPlayer
+    /// Gives the player this Soloist API key, then runs it.
+    SetUpPlayer { key: str }
+    /// The volume the player starts with next time.
+    KeepVolume { percent: u64 }
+    Open { url: str }
     LookUp { playlist: str }
     LoadCover { url: str }
 }
@@ -25,7 +22,7 @@ pub service Mac {
     fn ask(request: Request)
     /// The oldest event vein hasn't seen.
     fn next() -> Option<Event>
-    /// The text on the clipboard, or empty when there is none or it is far too long for a link.
+    /// The text on the clipboard, or empty when there is none or it is far too long for a link or a key.
     fn clipboard() -> str
 }
 
@@ -35,29 +32,21 @@ pub enum Event {
     /// The menu bar item was clicked. `x` is its middle, `y` its bottom and `right` the screen's
     /// right edge, in points from the bottom left of the main screen.
     Click { x: f64, y: f64, right: f64 }
-    Quit
     Appearance { dark: bool }
 
-    /// Spotify isn't running.
-    Closed
-    /// The person hasn't let vein control Spotify.
-    Denied
-    /// Spotify is running with nothing to play.
-    Stopped
-    Playing {
-        title: str, artist: str, album: str, cover: str
-        length: f64, position: f64
-        volume: u64, paused: bool, shuffle: bool, repeat: bool
-    }
+    /// A message from the player.
+    Heard { text: str }
+    /// The player ended, or never started. `mac/player.sh` lists the codes.
+    PlayerExit { code: i64 }
 
     Cover { url: str }
-    /// The playlist asked for with `look_up`.
+    /// The playlist asked for with `LookUp`.
     Found { id: str, name: str, cover: str }
     NotFound
 }
 
 pub const COVER_PX: u64 = 192
-priv const MAX_EVENT: u64 = 16384
+priv const MAX_EVENT: u64 = 65536
 priv const MAX_LINK: u64 = 1024
 
 pub extern service MacSys {
@@ -67,17 +56,11 @@ pub extern service MacSys {
     fn next(mut out: [u8]) -> u64 = "vein_next"
     fn clipboard(mut out: [u8]) -> u64 = "vein_clipboard"
     fn set_title(title: [u8]) = "vein_set_title"
-    fn refresh() = "vein_refresh"
-    fn play_pause() = "vein_play_pause"
-    fn next_track() = "vein_next_track"
-    fn previous_track() = "vein_previous_track"
-    fn seek(seconds: f64) = "vein_seek"
-    fn set_shuffle(on: u32) = "vein_set_shuffle"
-    fn set_repeat(on: u32) = "vein_set_repeat"
-    fn set_volume(percent: u32) = "vein_set_volume"
-    fn play(uri: [u8]) = "vein_play"
-    fn open_spotify() = "vein_open_spotify"
-    fn open_settings() = "vein_open_settings"
+    fn tell(message: [u8]) = "vein_tell"
+    /// Runs the player, first saving `key` unless it is empty.
+    fn start_player(key: [u8]) = "vein_start_player"
+    fn keep_volume(percent: u32) = "vein_keep_volume"
+    fn open(url: [u8]) = "vein_open"
     fn look_up(playlist: [u8]) = "vein_look_up"
     fn load_cover(url: [u8]) = "vein_load_cover"
     /// Moves a loaded cover's `COVER_PX` square of RGBA8 into `out`. Returns 0 if there is none.
@@ -88,17 +71,11 @@ pub layer Mac.Live: Mac needs { MacSys } {
     fn ask(request: Request) {
         match request {
             .Title { text } => MacSys.set_title(std.bytes.of_str(text))
-            .Refresh => MacSys.refresh()
-            .PlayPause => MacSys.play_pause()
-            .NextTrack => MacSys.next_track()
-            .PreviousTrack => MacSys.previous_track()
-            .Seek { seconds } => MacSys.seek(seconds)
-            .Shuffle { on } => MacSys.set_shuffle(if on { 1 } else { 0 })
-            .Repeat { on } => MacSys.set_repeat(if on { 1 } else { 0 })
-            .Volume { percent } => MacSys.set_volume(percent.to_u32())
-            .Play { uri } => MacSys.play(std.bytes.of_str(uri))
-            .OpenSpotify => MacSys.open_spotify()
-            .OpenSettings => MacSys.open_settings()
+            .Tell { command } => for m in command.messages() { MacSys.tell(std.bytes.of_str(m)) }
+            .StartPlayer => MacSys.start_player([])
+            .SetUpPlayer { key } => MacSys.start_player(std.bytes.of_str(key))
+            .KeepVolume { percent } => MacSys.keep_volume(percent.to_u32())
+            .Open { url } => MacSys.open(std.bytes.of_str(url))
             .LookUp { playlist } => MacSys.look_up(std.bytes.of_str(playlist))
             .LoadCover { url } => MacSys.load_cover(std.bytes.of_str(url))
         }

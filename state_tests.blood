@@ -34,24 +34,18 @@ layer FakeMac: vein.Mac needs { Spy } {
 
 fn click() -> vein.Event { .Click { x: 900.0, y: 1000.0, right: 1440.0 } }
 
-fn song() -> vein.Event {
-    .Playing {
-        title: "Slow Orbit", artist: "North Pier", album: "Satellites", cover: "https://i.scdn.co/image/a"
-        length: 200.0, position: 50.5, volume: 64, paused: false, shuffle: true, repeat: false
-    }
-}
+/// As Soloist 2.1.1 sends it, without the fields vein skips.
+const PLAYBACK: str = "{\"type\":\"playback_state\",\"status\":\"playing\",\"item\":{\"uri\":\"spotify:track:1\",\"entity_type\":\"track\",\"decorations\":{\"identity\":{\"name\":\"Slow Orbit\"},\"visual_identity\":{\"cover\":[{\"url\":\"https://i.scdn.co/image/s\",\"size\":\"small\"},{\"url\":\"https://i.scdn.co/image/a\",\"size\":\"default\"}]},\"parent\":{\"entity\":{\"uri\":\"spotify:album:1\",\"entity_type\":\"album\",\"decorations\":{\"identity\":{\"name\":\"Satellites\"}}}},\"creators\":[{\"entity\":{\"decorations\":{\"identity\":{\"name\":\"North Pier\"}}}},{\"entity\":{\"decorations\":{\"identity\":{\"name\":\"Ada\"}}}}],\"playback\":{\"duration_ms\":200000,\"content_ratings\":[]}}},\"audio_quality\":{\"tier\":\"high\",\"source_bit_depth\":null},\"context\":{\"uri\":\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\",\"entity_type\":\"playlist\"},\"position\":{\"position_ms\":50500,\"timestamp_ms\":1798098817117,\"speed\":1},\"volume\":64,\"is_active\":true,\"options\":{\"shuffle\":true,\"repeat\":\"off\",\"playback_speed\":1}}"
+
+fn song() -> vein.Event { .Heard { text: PLAYBACK.clone() } }
+
+fn tell(command: vein.Command) -> vein.Request { .Tell { command: command.clone() } }
 
 fn fresh() -> vein.State { vein.State { wake_fd: 0, pins_path: PINS.clone() } }
 
-fn send(mut s: vein.State, msg: vein.Msg) -> ui.Cmds<vein.Msg> needs { vein.Mac, std.sys.Fs, std.sys.Clock } {
-    let cmds = ui.Cmds.new<vein.Msg>()
-    s.update(msg, mut cmds)
-    cmds
-}
-
 fn hear(mut s: vein.State, move event: vein.Event) needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock } {
     Spy.report(move event)
-    let _ = send(mut s, .Wake)
+    s.update(.Wake)
 }
 
 test "a playing song is shown, counted on by the clock and never past its end" {
@@ -59,13 +53,14 @@ test "a playing song is shown, counted on by the clock and never past its end" {
         let s = fresh()
         hear(mut s, song())
         assert s.link == .Playing && s.volume == 64 && s.shuffle && !s.repeat
-        assert Spy.asked() == [vein.Request.LoadCover { url: "https://i.scdn.co/image/a" }, .Title { text: "Slow Orbit – North Pier" }]
+        assert s.track.album == "Satellites" && s.track.length == 200.0 && s.source == "spotify:playlist:$PIN"
+        assert Spy.asked() == [vein.Request.LoadCover { url: "https://i.scdn.co/image/a" }, .Title { text: "Slow Orbit – North Pier, Ada" }]
         assert s.position() == 50.5
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
-        let _ = send(mut s, .Tick)
+        s.update(.Tick)
         assert s.position() == 60.5
         std.sys.Clock.TestControl.advance(std.time.seconds(1000))
-        let _ = send(mut s, .Tick)
+        s.update(.Tick)
         assert s.position() == 200.0
     }
 }
@@ -75,11 +70,13 @@ test "pausing stops the clock where it was" {
         let s = fresh()
         hear(mut s, song())
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
-        let _ = send(mut s, .PlayPause)
+        s.update(.PlayPause)
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
-        let _ = send(mut s, .Tick)
+        s.update(.Tick)
         assert s.track.paused && s.position() == 60.5
-        assert Spy.asked().contains(.PlayPause)
+        assert Spy.asked().contains(tell(.Pause))
+        s.update(.PlayPause)
+        assert !s.track.paused && Spy.asked() == [tell(.Play)]
     }
 }
 
@@ -88,10 +85,10 @@ test "dragging the position moves only the bar until it is let go" {
         let s = fresh()
         hear(mut s, song())
         let _ = Spy.asked()
-        let _ = send(mut s, .Seek { to: 0.25, done: false })
+        s.update(.Seek { to: 0.25, done: false })
         assert s.position() == 50.0 && Spy.asked().is_empty()
-        let _ = send(mut s, .Seek { to: 0.5, done: true })
-        assert s.position() == 100.0 && Spy.asked() == [vein.Request.Seek { seconds: 100.0 }]
+        s.update(.Seek { to: 0.5, done: true })
+        assert s.position() == 100.0 && Spy.asked() == [tell(.Seek { ms: 100000 })]
     }
 }
 
@@ -100,12 +97,12 @@ test "a click opens the panel, and losing focus or a second click closes it" {
         let s = fresh()
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
         hear(mut s, click())
-        assert s.open && Spy.asked() == [vein.Request.Refresh, .Title { text: "" }]
+        assert s.open && Spy.asked() == [vein.Request.Title { text: "" }]
         // A panel that hasn't taken focus yet reports none. That isn't losing it.
-        let _ = send(mut s, .Focus { on: false })
+        s.update(.Focus { on: false })
         assert s.open
-        let _ = send(mut s, .Focus { on: true })
-        let _ = send(mut s, .Focus { on: false })
+        s.update(.Focus { on: true })
+        s.update(.Focus { on: false })
         assert !s.open
         // The click that took the focus arrives after it.
         std.sys.Clock.TestControl.advance(std.time.millis(20))
@@ -123,22 +120,22 @@ test "a copied link is looked up, pinned once, played and removed" {
     provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
         let s = fresh()
         Spy.copy("not a link")
-        let _ = send(mut s, .Add)
+        s.update(.Add)
         assert Spy.asked().is_empty() && s.hint == "Copy a playlist link in Spotify first"
 
         Spy.copy("https://open.spotify.com/playlist/$PIN?si=1")
-        let _ = send(mut s, .Add)
+        s.update(.Add)
         assert Spy.asked() == [vein.Request.LookUp { playlist: PIN.clone() }]
         hear(mut s, .Found { id: PIN.clone(), name: "Coding focus", cover: "" })
         assert s.pins.len() == 1 && s.hint == "" && vein.load_playlists(PINS)? == s.pins
 
-        let _ = send(mut s, .Add)
+        s.update(.Add)
         assert s.hint == "Coding focus is already here" && s.pins.len() == 1
 
         let _ = Spy.asked()
-        let _ = send(mut s, .Play { pin: 0 })
-        assert Spy.asked() == [vein.Request.Play { uri: "spotify:playlist:$PIN" }]
-        let _ = send(mut s, .Remove { pin: 0 })
+        s.update(.Play { pin: 0 })
+        assert Spy.asked() == [tell(.PlayUri { uri: "spotify:playlist:$PIN" })]
+        s.update(.Remove { pin: 0 })
         assert s.pins.is_empty() && vein.load_playlists(PINS)?.is_empty()
     }
 }
@@ -149,17 +146,68 @@ test "the title is cut between letters and is empty when nothing plays" {
         hear(mut s, song())
         s.track.title = "日本語のとても長い曲名日本語のとても長い曲名"
         assert s.menu_title() == "日本語のとても長い曲名日本語…"
-        hear(mut s, .Closed)
+        hear(mut s, .PlayerExit { code: 1 })
         assert s.menu_title() == ""
     }
 }
 
-test "Quit ends the app" {
+test "the panel follows the player from its first run to a song" {
     provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
         let s = fresh()
-        Spy.report(.Quit)
-        assert send(mut s, .Wake).len() == 1
+        assert s.link == .Starting
+        hear(mut s, .PlayerExit { code: 3 })
+        assert s.link == .NoKey
+        let _ = Spy.asked()
+
+        for wrong in ["", "hello", "two words that are long enough", "https://developer.spotify.com/dashboard"] {
+            Spy.copy(wrong)
+            s.update(.UseKey)
+            assert s.link == .NoKey && !s.hint.is_empty() && Spy.asked().is_empty()
+        }
+        Spy.copy(" 0123456789abcdef0123456789abcdef01234\n")
+        s.update(.UseKey)
+        assert s.link == .Starting && s.hint == "" && Spy.asked() == [vein.Request.SetUpPlayer { key: "0123456789abcdef0123456789abcdef01234" }]
+
+        hear(mut s, .Heard { text: "{\"type\":\"auth_state\",\"logged_in\":false}" })
+        assert s.link == .Unpaired
+        hear(mut s, .Heard { text: "{\"type\":\"auth_state\",\"logged_in\":true,\"is_active\":true}" })
+        assert s.link == .Stopped
+        hear(mut s, song())
+        assert s.link == .Playing
+        hear(mut s, .PlayerExit { code: 4 })
+        assert s.link == .Failed
+        let _ = Spy.asked()
+        s.update(.StartPlayer)
+        assert s.link == .Starting && Spy.asked() == [vein.Request.StartPlayer]
     }
+}
+
+test "changes made elsewhere arrive one by one" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+        let s = fresh()
+        hear(mut s, song())
+        let _ = Spy.asked()
+        hear(mut s, .Heard { text: "{\"type\":\"volume_changed\",\"volume\":20}" })
+        assert s.volume == 20 && Spy.asked().contains(.KeepVolume { percent: 20 })
+        hear(mut s, .Heard { text: "{\"type\":\"options_changed\",\"options\":{\"shuffle\":false,\"repeat\":\"context\"}}" })
+        assert !s.shuffle && s.repeat
+        hear(mut s, .Heard { text: "{\"type\":\"position_sync\",\"position\":{\"position_ms\":70000,\"timestamp_ms\":1,\"speed\":0}}" })
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        s.update(.Tick)
+        assert s.position() == 70.0
+        hear(mut s, .Heard { text: "{\"type\":\"queue_changed\",\"next\":[]}" })
+        assert s.link == .Playing && s.track.title == "Slow Orbit"
+    }
+}
+
+test "commands are written as the player reads them" {
+    assert vein.Command.PlayUri { uri: "spotify:playlist:$PIN" }.messages()
+        == ["{\"type\":\"command\",\"command\":\"play\",\"uri\":\"spotify:playlist:$PIN\"}"]
+    assert vein.Command.Seek { ms: 30000 }.messages() == ["{\"type\":\"command\",\"command\":\"seek\",\"position_ms\":30000}"]
+    assert vein.Command.Repeat { on: true }.messages() == [
+        "{\"type\":\"command\",\"command\":\"set_repeat_track\",\"enabled\":false}"
+        "{\"type\":\"command\",\"command\":\"set_repeat_context\",\"enabled\":true}"
+    ]
 }
 
 test "the events mac/vein.m writes decode" {

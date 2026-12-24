@@ -1,7 +1,7 @@
-/// `vein`: a Spotify remote that lives in the macOS menu bar.
+/// `vein`: a Spotify player that lives in the macOS menu bar.
 Package {
     name: "vein"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "vein.main"
     toolchain: "0.0.21"
     deps: [

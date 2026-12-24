@@ -1,4 +1,4 @@
-/// The panel's window and the loop that keeps it, the menu bar and Spotify in step.
+/// The panel's window and the loop that keeps it, the menu bar and the player in step.
 namespace vein
 
 priv const PANEL: ui.app.Main = ui.app.MAIN
@@ -46,7 +46,7 @@ priv fn run(mut s: State) needs { MacSys, Mac, ui.WindowHost, std.sys.Fs, std.sy
     while r.next(
         mut s, shell,
         |_id: ui.app.Main, s: State, mut v: ui.View<Msg>| { draw(s, mut v) },
-        |mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>| { s.update(msg, mut cmds) },
+        |mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>| { s.update(msg) },
     ) {
         let restyle = glass_dark != .Some(s.dark)
         if !restyle && s.arrived.is_empty() { continue }
@@ -67,11 +67,11 @@ pub fn main() -> u8 {
         if home.is_empty() { return 1 }
         let wake_fd = MacSys.start()
         if wake_fd < 0 { return 1 }
-        // Until the first reading arrives, macOS may be asking the person to let vein control Spotify.
-        let s = State { link: .Denied, wake_fd, pins_path: "$home/Library/Application Support/vein/playlists.json" }
+        let s = State { wake_fd, pins_path: "$home/Library/Application Support/vein/playlists.json" }
         try { s.pins = load_playlists(s.pins_path)? } catch {
             std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.hint = "Couldn't read your playlists"
         }
+        Mac.ask(.StartPlayer)
         run(mut s)
         0
     }

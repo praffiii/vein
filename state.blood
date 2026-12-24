@@ -1,0 +1,231 @@
+/// vein's state, and what every event and click does to it.
+namespace vein
+
+@derive(Copy, Eq, Show)
+pub enum Link { Closed, Denied, Stopped, Playing }
+
+pub struct Track {
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub cover: str = ""
+    /// Seconds, as are all times here.
+    pub length: f64 = 0.0
+    /// The position when it was read, at clock time `read_at`.
+    pub position: f64 = 0.0
+    pub read_at: u64 = 0
+    pub paused: bool = true
+}
+
+pub struct Cover { pub url: str, pub image: ui.ImageId }
+
+pub struct State {
+    pub wake_fd: i32
+    pub pins_path: str
+    pub pins: Vec<Playlist> = []
+    /// Shown under the playlists until the panel closes.
+    pub hint: str = ""
+
+    pub link: Link = .Closed
+    pub track: Track = Track {}
+    pub volume: u64 = 0
+    pub shuffle: bool = false
+    pub repeat: bool = false
+    /// Clock time of the latest event or tick.
+    pub now: u64 = 0
+    /// Where the person is dragging the position to.
+    pub seeking: Option<f64> = .None
+
+    pub covers: Vec<Cover> = []
+    /// Covers macOS has loaded that the window hasn't uploaded yet.
+    pub arrived: Vec<str> = []
+
+    pub dark: bool = true
+    pub open: bool = false
+    pub focused: bool = false
+    pub closed_at: u64 = 0
+    pub anchor_x: f64 = 0.0
+    pub anchor_y: f64 = 0.0
+    pub screen_right: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Wake
+    Tick
+    Focus { on: bool }
+    Close
+    PlayPause
+    Next
+    Previous
+    Shuffle
+    Repeat
+    /// `to` is a share of the song. Spotify only hears the last one, when `done`.
+    Seek { to: f64, done: bool }
+    Volume { to: u64 }
+    Play { pin: u64 }
+    Remove { pin: u64 }
+    Add
+    OpenSpotify
+    OpenSettings
+}
+
+/// A click on the menu bar item also takes focus from the panel, which closes it. A click this
+/// soon after belongs to that one and must not open the panel again.
+priv const SAME_CLICK_NS: u64 = 300_000_000
+priv const MAX_TITLE: u64 = 42
+priv const NOT_A_LINK: str = "Copy a playlist link in Spotify first"
+
+/// Seconds into the song at `s.now`, counted on from the last reading.
+pub fn State.position(s: State) -> f64 {
+    if s.seeking is .Some(at) { return at }
+    let played = if s.track.paused || s.now < s.track.read_at { 0.0 } else { (s.now - s.track.read_at).to_f64() / 1e9 }
+    std.num.min(s.track.position + played, s.track.length)
+}
+
+/// The text beside the menu bar icon.
+pub fn State.menu_title(s: State) -> str {
+    if !(s.link is .Playing) { return "" }
+    let full = if s.track.artist.is_empty() { s.track.title.clone() } else { "${s.track.title} – ${s.track.artist}" }
+    if full.len() <= MAX_TITLE { return full }
+    let cut = full[0..full.floor_char_boundary(MAX_TITLE)].clone()
+    "${cut.trim()}…"
+}
+
+/// The image for `url`, or none while it loads.
+pub fn State.cover(s: State, url: str) -> ui.ImageId {
+    for c in s.covers { if c.url == url { return c.image } }
+    ui.ImageId.none()
+}
+
+pub fn State.uses_cover(s: State, url: str) -> bool {
+    if s.track.cover == url { return true }
+    for p in s.pins { if p.cover == url { return true } }
+    false
+}
+
+priv fn load_cover(s: State, url: str) needs { Mac } {
+    if !url.is_empty() && s.cover(url).is_none() { Mac.ask(.LoadCover { url: url.clone() }) }
+}
+
+pub fn load_pin_covers(s: State) needs { Mac } {
+    for p in s.pins { load_cover(s, p.cover) }
+}
+
+priv fn close(mut s: State) {
+    s.open = false
+    s.focused = false
+    s.closed_at = s.now
+    s.seeking = .None
+    s.hint = ""
+}
+
+/// Saves the pins, telling the person if that failed.
+priv fn save(mut s: State) needs { std.sys.Fs } {
+    try { save_playlists(s.pins_path, s.pins)? } catch { std.sys.IoError { .. } => s.hint = "Couldn't save your playlists" }
+}
+
+pub fn State.receive(mut s: State, move event: Event, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    match move event {
+        .Click { x, y, right } => {
+            if s.open { close(mut s); return }
+            if s.closed_at > 0 && s.now - s.closed_at < SAME_CLICK_NS { return }
+            s.anchor_x = x
+            s.anchor_y = y
+            s.screen_right = right
+            s.open = true
+            // Volume, shuffle and repeat change without a notification.
+            Mac.ask(.Refresh)
+            load_pin_covers(s)
+        }
+        .Quit => cmds.quit()
+        .Appearance { dark } => s.dark = dark
+        .Closed => s.link = .Closed
+        .Denied => s.link = .Denied
+        .Stopped => s.link = .Stopped
+        .Playing { title, artist, album, cover, length, position, volume, paused, shuffle, repeat } => {
+            s.link = .Playing
+            s.track = Track { title, artist, album, cover, length, position, read_at: s.now, paused }
+            s.volume = volume
+            s.shuffle = shuffle
+            s.repeat = repeat
+            load_cover(s, s.track.cover)
+        }
+        .Cover { url } => s.arrived.push(url)
+        .Found { id, name, cover } => {
+            for p in s.pins { if p.id == id { return } }
+            s.hint = ""
+            s.pins.push(Playlist { id, name, cover })
+            load_pin_covers(s)
+            save(mut s)
+        }
+        .NotFound => s.hint = "Spotify doesn't know that playlist"
+    }
+}
+
+/// Takes in every waiting event, then brings the menu bar title up to date.
+priv fn receive_all(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs } {
+    while Mac.next() is .Some(event) { s.receive(event, mut cmds) }
+    Mac.ask(.Title { text: s.menu_title() })
+}
+
+pub fn State.update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Mac, std.sys.Fs, std.sys.Clock } {
+    s.now = std.sys.Clock.now()
+    match msg {
+        .Wake => receive_all(mut s, mut cmds)
+        .Tick => {}
+        .Focus { on } => if s.focused && !on { close(mut s) } else { s.focused = on }
+        .Close => close(mut s)
+        .PlayPause => {
+            // Shown at once. Spotify's notification then confirms or corrects it.
+            s.track.position = s.position()
+            s.track.read_at = s.now
+            s.track.paused = !s.track.paused
+            Mac.ask(.PlayPause)
+        }
+        .Next => Mac.ask(.NextTrack)
+        .Previous => Mac.ask(.PreviousTrack)
+        .Shuffle => {
+            s.shuffle = !s.shuffle
+            Mac.ask(.Shuffle { on: s.shuffle })
+        }
+        .Repeat => {
+            s.repeat = !s.repeat
+            Mac.ask(.Repeat { on: s.repeat })
+        }
+        .Seek { to, done } => {
+            let at = to * s.track.length
+            if done {
+                s.seeking = .None
+                s.track.position = at
+                s.track.read_at = s.now
+                Mac.ask(.Seek { seconds: at })
+            } else {
+                s.seeking = .Some(at)
+            }
+        }
+        .Volume { to } => {
+            s.volume = to
+            Mac.ask(.Volume { percent: to })
+        }
+        .Play { pin } => if pin < s.pins.len() { Mac.ask(.Play { uri: s.pins[pin].uri() }) }
+        .Remove { pin } => {
+            try { let _ = s.pins.remove(pin)? } catch { std.NotFound { .. } => return }
+            save(mut s)
+        }
+        .Add => add_copied(mut s)
+        .OpenSpotify => Mac.ask(.OpenSpotify)
+        .OpenSettings => Mac.ask(.OpenSettings)
+    }
+}
+
+priv fn add_copied(mut s: State) needs { Mac } {
+    match playlist_id(Mac.clipboard()) {
+        .None => s.hint = NOT_A_LINK.clone()
+        .Some(id) => {
+            for p in s.pins { if p.id == id { s.hint = "${p.name} is already here"; return } }
+            s.hint = "Adding…"
+            Mac.ask(.LookUp { playlist: id })
+        }
+    }
+}

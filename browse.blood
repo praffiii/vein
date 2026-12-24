@@ -243,8 +243,7 @@ pub fn State.fill(mut s: State) needs { Mac, std.sys.Fs } {
         }
     }
     send_next(mut s)
-    for p in s.shown_lists() { load_cover(mut s, p.cover, ROW_COVER_PX) }
-    for song in s.shown_songs() { load_cover(mut s, song.cover, ROW_COVER_PX) }
+    s.load_covers()
 }
 
 priv fn next_page(s: State) -> Option<Call> {

@@ -66,8 +66,11 @@ pub struct State {
     /// Where the person is dragging the position to.
     pub seeking: Option<f64> = .None
 
+    /// At most MAX_COVERS.
     pub covers: Vec<Cover> = []
     pub arrived: Vec<Arrived> = []
+    /// Images of dropped covers that the window still holds.
+    pub dropped: Vec<ui.ImageId> = []
 
     pub page: Page = .Player
     pub queue: Vec<Queued> = []
@@ -163,20 +166,39 @@ pub fn State.cover(s: State, url: str) -> ui.ImageId {
     ui.ImageId.none()
 }
 
-/// The addresses of the covers on screen.
-pub fn State.covers_in_use(s: State) -> Vec<str> {
-    let out: Vec<str> = [s.track.cover.clone()]
-    for p in s.shown_lists() { out.push(p.cover.clone()) }
-    for song in s.shown_songs() { out.push(song.cover.clone()) }
-    for q in s.queue { out.push(q.song.cover.clone()) }
+/// Blood's window holds 256 images and refuses more.
+pub const MAX_COVERS: u64 = 250
+
+/// The addresses of the covers on screen, each once, the current song's first. The last ones are left out
+/// when there are more than vein can hold.
+priv fn State.covers_in_use(s: State) -> Vec<str> {
+    let all: Vec<str> = [s.track.cover.clone()]
+    if s.page is .Queue { for q in s.queue { all.push(q.song.cover.clone()) } }
+    for p in s.shown_lists() { all.push(p.cover.clone()) }
+    for song in s.shown_songs() { all.push(song.cover.clone()) }
+    let out: Vec<str> = []
+    for url in all { if out.len() < MAX_COVERS && !url.is_empty() && !out.contains(url) { out.push(url.clone()) } }
     out
 }
 
-fn load_cover(mut s: State, url: str, px: u64) needs { Mac } {
-    if url.is_empty() { return }
-    for c in s.covers { if c.url == url { return } }
-    s.covers.push(Cover { url: url.clone(), image: ui.ImageId.none() })
-    Mac.ask(.LoadCover { url: url.clone(), px })
+/// Asks for the covers on screen that vein doesn't have. Others make room for them when they have to.
+pub fn State.load_covers(mut s: State) needs { Mac } {
+    let wanted = s.covers_in_use()
+    let missing: Vec<str> = []
+    for url in wanted {
+        let known = false
+        for c in s.covers { if c.url == url { known = true; break } }
+        if !known { missing.push(url.clone()) }
+    }
+    if s.covers.len() + missing.len() > MAX_COVERS {
+        for c in std.mem.take(mut s.covers) {
+            if wanted.contains(c.url) { s.covers.push(Cover { url: c.url.clone(), image: c.image }) } else if !c.image.is_none() { s.dropped.push(c.image) }
+        }
+    }
+    for url in missing {
+        s.covers.push(Cover { url: url.clone(), image: ui.ImageId.none() })
+        Mac.ask(.LoadCover { url: url.clone(), px: if url == s.track.cover { COVER_PX } else { ROW_COVER_PX } })
+    }
 }
 
 priv fn close(mut s: State) {
@@ -271,8 +293,6 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
                     liked
                 }
                 if position is .Some(p) { moved(mut s, p) }
-                let cover = s.track.cover.clone()
-                load_cover(mut s, cover, COVER_PX)
             } else {
                 s.link = .Stopped
             }
@@ -294,7 +314,6 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
             for u in upcoming {
                 let i = u.item
                 let song = Song { uri: i.uri.clone(), title: i.title(), artist: i.artists(), cover: i.cover("small"), length: i.length(), key: "" }
-                if s.page is .Queue { load_cover(mut s, song.cover, ROW_COVER_PX) }
                 s.queue.push(Queued { song, added: u.source == "queue" })
             }
         }

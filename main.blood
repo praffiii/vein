@@ -30,11 +30,9 @@ priv fn glass(dark: bool) -> ui.GlassKnobs {
     }
 }
 
-/// More covers than this are only kept while they are on screen.
-priv const MAX_COVERS: u64 = 400
-
-/// Moves covers macOS has loaded into the window, and drops old ones.
+/// Moves covers macOS has loaded into the window, once the dropped ones have made room.
 priv fn upload_covers(mut s: State, mut window: ui.Window) needs { MacSys, ui.WindowHost } {
+    for image in std.mem.take(mut s.dropped) { window.release_image(image) }
     for a in std.mem.take(mut s.arrived) {
         let pixels = Vec.filled<u8>(a.px * a.px * 4, 0)
         if MacSys.take_cover(std.bytes.of_str(a.url), mut pixels) == 0 { continue }
@@ -42,13 +40,6 @@ priv fn upload_covers(mut s: State, mut window: ui.Window) needs { MacSys, ui.Wi
             if s.covers[i].url == a.url && s.covers[i].image.is_none() { s.covers[i].image = window.upload_image(pixels, a.px, a.px) }
         }
     }
-    if s.covers.len() <= MAX_COVERS { return }
-    let in_use = s.covers_in_use()
-    let kept: Vec<Cover> = []
-    for c in std.mem.take(mut s.covers) {
-        if in_use.contains(c.url) { kept.push(Cover { url: c.url.clone(), image: c.image }) } else { window.release_image(c.image) }
-    }
-    s.covers = move kept
 }
 
 priv fn run(mut s: State) needs { MacSys, Mac, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {

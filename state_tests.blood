@@ -58,7 +58,7 @@ test "a playing song is shown, counted on by the clock and never past its end" {
         hear(mut s, song())
         assert s.link == .Playing && s.volume == 64 && s.shuffle && !s.repeat
         assert s.track.album == "Satellites" && s.track.length == 200.0 && s.source == "spotify:playlist:$PIN"
-        assert Spy.asked() == [vein.Request.LoadCover { url: "https://i.scdn.co/image/a", px: 192 }, .Title { text: "Slow Orbit – North Pier, Ada" }, now_playing(50.5, false)]
+        assert Spy.asked() == [vein.Request.Title { text: "Slow Orbit – North Pier, Ada" }, now_playing(50.5, false), .LoadCover { url: "https://i.scdn.co/image/a", px: 192 }]
         assert s.position() == 50.5
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
         s.update(.Tick)
@@ -290,4 +290,19 @@ test "the events mac/vein.m writes decode" {
     // NSJSONSerialization writes a whole number without a point.
     assert std.json.decode<vein.Event>("{\"kind\":\"click\",\"x\":900,\"y\":1000.5,\"right\":1440}")?
         == .Click { x: 900.0, y: 1000.5, right: 1440.0 }
+}
+
+test "after many covers, old ones make room for the current song's" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = fresh()
+        for i in 0..vein.MAX_COVERS { s.covers.push(vein.Cover { url: "https://i.scdn.co/image/old$i", image: ui.ImageId { raw: i.to_u32() + 1 } }) }
+        hear(mut s, song())
+        assert Spy.asked().contains(vein.Request.LoadCover { url: "https://i.scdn.co/image/a", px: 192 })
+        assert s.covers.len() == 1 && s.dropped.len() == vein.MAX_COVERS
+
+        // Even with more pins than vein can hold, the song keeps its cover.
+        for i in 0..300 { s.pins.push(vein.Playlist { id: "$i", name: "", cover: "https://i.scdn.co/image/pin$i" }) }
+        s.update(.Wake)
+        assert s.covers.len() == vein.MAX_COVERS && s.covers[0].url == "https://i.scdn.co/image/a"
+    }
 }

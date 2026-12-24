@@ -7,6 +7,8 @@ pub struct Account {
     pub token: str = ""
     /// Clock time until which `token` is good.
     pub token_until: u64 = 0
+    /// What the person lets vein do, as Spotify names it. Empty before the first token.
+    pub scopes: str = ""
     /// Calls go out one at a time. That keeps them in order and Spotify from turning vein away.
     pub waiting: Vec<Call> = []
     pub sent: Option<Call> = .None
@@ -63,6 +65,14 @@ priv const OFFLINE: str = "Couldn't reach Spotify. Check your internet."
 
 pub fn State.logged_in(s: State) -> bool { if s.account.login is .Some(l) { !l.refresh.is_empty() } else { false } }
 
+/// Whether the login covers `scope`. If not, this asks the person to log in again.
+pub fn State.may(mut s: State, scope: str) -> bool {
+    if s.account.scopes.is_empty() || s.account.scopes.split(" ").contains(scope) { return true }
+    s.page = .Library
+    s.browse.connecting = true
+    false
+}
+
 /// What is typed, ready to compare.
 priv fn wanted(s: State) -> str { std.text.lower(s.browse.query.trim()) }
 
@@ -74,6 +84,7 @@ pub fn State.songs(s: State) -> Option<u64> {
 /// The playlist, album or artist with this id, wherever vein knows it from.
 pub fn State.playlist(s: State, id: str) -> Playlist {
     if id == LIKED { return Playlist { id: LIKED.clone(), name: "Liked Songs", cover: "" } }
+    if id == TOP { return Playlist { id: TOP.clone(), name: "Most played this month", cover: "" } }
     for p in s.pins { if p.id == id { return p.clone() } }
     for p in s.browse.library { if p.id == id { return p.clone() } }
     for l in s.browse.lists {
@@ -93,7 +104,8 @@ pub fn State.pinned(s: State, id: str) -> bool {
 /// Whether the screen shows what a search in the whole library and Spotify finds.
 pub fn State.searching(s: State) -> bool { s.logged_in() && s.browse.opened.is_empty() && !s.browse.query.trim().is_empty() }
 
-/// The rows on screen that open. In the library: Liked Songs, the pins, then the other playlists.
+/// The rows on screen that open. In the library: Liked Songs, the most played songs, the pins, then
+/// the other playlists.
 pub fn State.shown_lists(s: State) -> Vec<Playlist> {
     if !s.logged_in() { return s.pins.clone() }
     let out: Vec<Playlist> = []
@@ -107,7 +119,10 @@ pub fn State.shown_lists(s: State) -> Vec<Playlist> {
     if s.searching() && s.browse.tab is .Artists { return s.browse.found.artists.clone() }
     if s.searching() && s.browse.tab is .Albums { return s.browse.found.albums.clone() }
     let most = if wanted.is_empty() { s.browse.limit } else { MAX_FOUND_LISTS }
-    if wanted.is_empty() || "liked songs".contains(wanted) { out.push(s.playlist(LIKED)) }
+    for id in [LIKED, TOP] {
+        let list = s.playlist(id)
+        if wanted.is_empty() || std.text.lower(list.name).contains(wanted) { out.push(move list) }
+    }
     for p in s.pins {
         if out.len() < most && (wanted.is_empty() || std.text.lower(p.name).contains(wanted)) { out.push(p.clone()) }
     }
@@ -136,7 +151,7 @@ pub fn State.shown_songs(s: State) -> Vec<Song> {
 pub fn State.has_more(s: State) -> bool {
     if !s.logged_in() { return false }
     if s.browse.opened.is_empty() {
-        return s.browse.query.trim().is_empty() && s.browse.limit < s.browse.library.len() + 1
+        return s.browse.query.trim().is_empty() && s.browse.limit < s.browse.library.len() + 2
     }
     if s.songs() is .Some(at) { return s.shown_songs().len() + s.shown_lists().len() >= s.browse.limit && s.browse.limit < s.browse.lists[at].total }
     false
@@ -152,7 +167,7 @@ pub fn State.status(s: State) -> str {
     }
     if s.songs() is .Some(at) {
         let l = s.browse.lists[at]
-        if l.refused { return "Spotify hides this playlist's songs" }
+        if l.refused { return "Spotify hides these songs, but plays them" }
         if !l.started { return "Loading…" }
         if s.browse.query.trim().is_empty() { return if l.complete() && l.read == 0 { "Nothing here yet" } else { "" } }
         if !l.complete() { return "Searched ${l.read} of ${l.total} so far" }
@@ -229,6 +244,7 @@ priv fn take(mut s: State, call: Call, text: str) needs { std.sys.Fs } fails { s
         .LogIn { .. } | .Refresh => {
             let t = std.json.decode<Tokens>(text)?
             s.account.token = t.access_token.clone()
+            s.account.scopes = t.scope.clone()
             s.account.token_until = s.now + (t.expires_in * 9 / 10) * 1_000_000_000
             if t.refresh_token is .Some(refresh) { keep_login(mut s, refresh) }
         }
@@ -338,11 +354,11 @@ pub fn State.search(mut s: State) {
 /// Plays `uri`, then what follows it on screen.
 pub fn State.play_song(mut s: State, uri: str) {
     let list = s.browse.opened.clone()
-    if !list.is_empty() && list != LIKED {
+    if !list.is_empty() && !is_loose(list) {
         s.account.ask_first(.PlayFrom { list, uri: uri.clone() })
         return
     }
-    let songs = if list == LIKED { s.browse.lists[s.songs() ?? 0].songs.clone() } else { s.browse.found.songs.clone() }
+    let songs = if is_loose(list) { s.browse.lists[s.songs() ?? 0].songs.clone() } else { s.browse.found.songs.clone() }
     let uris: Vec<str> = []
     for song in songs {
         if uris.len() >= MAX_QUEUE { break }

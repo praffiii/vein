@@ -315,7 +315,7 @@ priv fn connect(s: State, c: Palette, mut v: ui.View<Msg>) {
     if s.account.login.is_none() {
         notice(s, c, mut v, "", "On Spotify's page, create an app with Web API and the redirect URI ${REDIRECT}. Then copy its Client ID.", [("Open the page", .GetKey), ("Log in with it", .LogIn)])
     } else {
-        notice(s, c, mut v, "", "vein needs your permission again to show your playlists.", [("Log in", .LogInAgain)])
+        notice(s, c, mut v, "", if s.logged_in() { "This needs one more permission from Spotify. Log in again to give it." } else { "vein needs your permission again to show your playlists." }, [("Log in", .LogInAgain)])
     }
 }
 
@@ -323,7 +323,7 @@ priv fn connect(s: State, c: Palette, mut v: ui.View<Msg>) {
 priv fn head(s: State, c: Palette, mut v: ui.View<Msg>) {
     let opened = s.browse.opened
     back(c, mut v)
-    if s.browse.connecting { page_title(mut v, "Show all your playlists", c); return }
+    if s.browse.connecting { page_title(mut v, if s.logged_in() { "One more permission" } else { "Show all your playlists" }, c); return }
     if s.logged_in() {
         let st = v.style(ui.Style {
             font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(if s.browse.query.is_empty() { c.dim } else { c.ink })
@@ -376,14 +376,14 @@ priv fn list_row(s: State, i: u64, list: Playlist, c: Palette, mut v: ui.View<Ms
         row_button(mut v, label, c, move msg)
         v.row("look", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
             v.decorative()
-            picture(mut v, s.cover(list.cover), 26.0, if list.id.starts_with(ARTIST) { 13.0 } else { 7.0 }, c, if list.id == LIKED { "heart.fill" } else { "music.note" })
+            picture(mut v, s.cover(list.cover), 26.0, if list.id.starts_with(ARTIST) { 13.0 } else { 7.0 }, c, if list.id == LIKED { "heart.fill" } else if list.id == TOP { "flame.fill" } else { "music.note" })
             v.row("names", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                 two_names(mut v, list.name, list.detail, INNER - 45.0 - if hovered { ICON * 2.0 } else { 0.0 }, playing, c)
             }
         }
         v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
             if pinned { icon_button(mut v, "remove", "Remove ${list.name}", "xmark", ICON, 11.0, end, ui.Color.clear(), c, .Remove { id: list.id.clone() }) }
-            if s.logged_in() && list.id != LIKED { icon_button(mut v, "start", "Play ${list.name}", "play.fill", ICON, 12.0, end, ui.Color.clear(), c, .PlayList { id: list.id.clone() }) }
+            if s.logged_in() && !is_loose(list.id) { icon_button(mut v, "start", "Play ${list.name}", "play.fill", ICON, 12.0, end, ui.Color.clear(), c, .PlayList { id: list.id.clone() }) }
         }
     }
 }

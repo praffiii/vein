@@ -55,7 +55,7 @@ test "opening the panel gets a token, then the playlists, and keeps the new refr
         assert fetched().is_empty()
         let names: Vec<str> = []
         for p in s.shown_lists() { names.push(p.name.clone()) }
-        assert names == ["Liked Songs", "Coding focus", "Sunday"] && s.shown_lists()[2].cover == "https://i.scdn.co/image/small"
+        assert names == ["Liked Songs", "Most played this month", "Coding focus", "Sunday"] && s.shown_lists()[3].cover == "https://i.scdn.co/image/small"
     }
 }
 
@@ -117,7 +117,7 @@ test "a failing call is tried once more, then vein says so and waits for the per
         // Spotify's own playlists answer 404. They still play.
         s.update(.OpenList { id: "x" })
         reply(mut s, 404, "")
-        assert fetched().len() == 1 && s.status() == "Spotify hides this playlist's songs"
+        assert fetched().len() == 1 && s.status() == "Spotify hides these songs, but plays them"
         s.update(.PlayList { id: "x" })
         assert Spy.asked().contains(tell(.PlayUri { uri: "spotify:playlist:x" }))
     }
@@ -190,5 +190,22 @@ test "a found artist opens to albums, an album to songs, and Back goes all the w
         assert s.browse.opened == "artist:A"
         s.update(.Back)
         assert s.browse.opened == "" && s.browse.query == "pier" && s.shown_lists().len() == 1
+    }
+}
+
+test "the most played songs need a permission older logins lack, and play one by one" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = with_library()?
+        s.account.scopes = "playlist-read-private user-library-read"
+        s.update(.OpenList { id: "top" })
+        assert s.browse.connecting && s.browse.opened == "" && fetched().is_empty()
+        s.update(.Back)
+        assert !s.browse.connecting
+        s.account.scopes = "user-library-read user-top-read"
+        s.update(.OpenList { id: "top" })
+        assert fetched() == ["me/top/tracks?time_range=short_term&limit=50&offset=0"]
+        reply(mut s, 200, ALBUM_SONGS)
+        s.update(.PlayList { id: "top" })
+        assert fetched() == ["me/player/play?device_id={\"uris\":[\"spotify:track:1\"]}"]
     }
 }

@@ -2,11 +2,19 @@
 /// https://developer.spotify.com/documentation/web-api
 namespace vein
 
-/// The id vein gives Liked Songs, which are no playlist to Spotify.
+/// The ids vein gives the lists that are no playlist to Spotify. TOP holds what the person played most
+/// in the last four weeks. That stands in for On Repeat, whose songs Spotify doesn't tell.
 pub const LIKED: str = "liked"
+pub const TOP: str = "top"
+
+/// Whether Spotify has no URI for `id`, so that vein plays its songs one by one.
+pub fn is_loose(id: str) -> bool { id == LIKED || id == TOP }
+
 /// How Spotify's login page comes back to vein. Every Client ID has to have it as redirect URI.
 pub const REDIRECT: str = "vein-login://callback"
-priv const SCOPES: str = "playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state"
+/// The permissions vein asked for later on. A login from before lacks them.
+pub const SEE_TOP: str = "user-top-read"
+priv const SCOPES: str = "playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state $SEE_TOP"
 priv const API: str = "https://api.spotify.com/v1"
 priv const SONG_FIELDS: str = "total,items(item(uri,name,duration_ms,artists(name),album(name,images)))"
 
@@ -89,6 +97,7 @@ pub fn Call.request(c: Call, login: Login, token: str, device: str) -> Request {
         .Playlists { from } => read("me/playlists?limit=50&offset=$from", token)
         .Songs { list, from } => {
             if list == LIKED { read("me/tracks?limit=50&offset=$from", token) }
+            else if list == TOP { read("me/top/tracks?time_range=short_term&limit=50&offset=$from", token) }
             else if list.starts_with(ALBUM) { read("albums/${list[ALBUM.len()..list.len()]}/tracks?limit=50&offset=$from", token) }
             else if list.starts_with(ARTIST) { read("artists/${list[ARTIST.len()..list.len()]}/albums?include_groups=album,single&limit=10&offset=$from", token) }
             else { read("playlists/$list/items?limit=100&offset=$from&fields=${escaped(SONG_FIELDS)}", token) }
@@ -113,7 +122,7 @@ priv fn play(body: str, token: str, device: str) -> Request {
 }
 
 @derive(std.Json)
-pub struct Tokens { pub access_token: str, pub expires_in: u64, pub refresh_token: Option<str> }
+pub struct Tokens { pub access_token: str, pub expires_in: u64, pub refresh_token: Option<str>, pub scope: str = "" }
 
 @derive(std.Json)
 struct Image { url: str }
@@ -140,8 +149,9 @@ struct Entry { item: Option<SongEntry>, track: Option<SongEntry> }
 @derive(std.Json)
 struct SongPage { total: u64, items: Vec<Entry> }
 
+/// The songs of an album, or the most played ones.
 @derive(std.Json)
-struct AlbumSongs { total: u64, items: Vec<SongEntry> }
+struct BareSongPage { total: u64, items: Vec<SongEntry> }
 
 @derive(std.Json)
 struct AlbumEntry { id: str, name: str, images: Option<Vec<Image>>, artists: Vec<Artist> = [], release_date: str = "" }
@@ -213,10 +223,14 @@ pub fn read_playlists(text: str) -> (Vec<Playlist>, u64) fails { std.json.Bad } 
 
 /// Adds a page of what `l.list` holds.
 pub fn Songs.add(mut l: Songs, text: str) fails { std.json.Bad } {
-    if l.list.id.starts_with(ALBUM) {
-        let page = std.json.decode<AlbumSongs>(text)?
-        // Spotify leaves the album out of its own songs.
-        for t in page.items { l.songs.push(Song { cover: l.list.cover.clone(), ..song_of(t) }) }
+    if l.list.id.starts_with(ALBUM) || l.list.id == TOP {
+        let page = std.json.decode<BareSongPage>(text)?
+        for t in page.items {
+            let song = song_of(t)
+            // Spotify leaves the album out of its own songs.
+            if t.album.is_none() { song.cover = l.list.cover.clone() }
+            l.songs.push(move song)
+        }
         l.count(page.items.len(), page.total)
     } else if l.list.id.starts_with(ARTIST) {
         let page = std.json.decode<AlbumPage>(text)?

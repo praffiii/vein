@@ -131,8 +131,13 @@ void vein_set_volume(uint32_t volume) {
     dispatch_async(g_spotify, ^{ set('pVol', [NSAppleEventDescriptor descriptorWithInt32:atomic_exchange(&waiting, -1)]); });
 }
 
+// Spotify jumps in front of every app when it starts a playlist. Unless it was there already, it is
+// hidden again when that happens, up to this time.
+static CFAbsoluteTime g_hide_until;
+
 void vein_play(const uint8_t *uri, size_t n) {
     NSString *text = text_of(uri, n);
+    if (!spotify().active) g_hide_until = CFAbsoluteTimeGetCurrent() + 3;
     dispatch_async(g_spotify, ^{ send_event('spfy', 'PCtx', [NSAppleEventDescriptor descriptorWithString:text], nil); });
 }
 
@@ -268,6 +273,12 @@ void vein_look_up(const uint8_t *playlist_id, size_t n) {
     bool launched = [n.name isEqualToString:NSWorkspaceDidLaunchApplicationNotification];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, launched ? 3 * NSEC_PER_SEC : 0), dispatch_get_main_queue(), ^{ vein_refresh(); });
 }
+- (void)appActivated:(NSNotification *)n {
+    NSRunningApplication *app = n.userInfo[NSWorkspaceApplicationKey];
+    if (![app.bundleIdentifier isEqualToString:SPOTIFY] || CFAbsoluteTimeGetCurrent() > g_hide_until) return;
+    g_hide_until = 0;
+    [app hide];
+}
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     (void)path, (void)object, (void)change, (void)context;
     NSAppearanceName best = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
@@ -305,6 +316,7 @@ int32_t vein_start(void) {
     NSNotificationCenter *apps = NSWorkspace.sharedWorkspace.notificationCenter;
     [apps addObserver:target selector:@selector(appChanged:) name:NSWorkspaceDidLaunchApplicationNotification object:nil];
     [apps addObserver:target selector:@selector(appChanged:) name:NSWorkspaceDidTerminateApplicationNotification object:nil];
+    [apps addObserver:target selector:@selector(appActivated:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
     vein_refresh();
     return g_pipe[0];
 }

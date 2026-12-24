@@ -14,7 +14,7 @@ A Spotify player for the macOS menu bar, written in [Blood](https://github.com/a
 
 ## vein and the Spotify app
 
-![Bar charts of memory, processor use, size and start time for vein and the Spotify app. The table below has the same numbers.](docs/comparison.png)
+![Bar charts of memory, processor use, storage and start time for vein and the Spotify app. The text below has the same numbers.](docs/comparison.png)
 
 | | vein | Spotify app |
 |---|--:|--:|

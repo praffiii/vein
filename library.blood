@@ -15,7 +15,8 @@ pub const REDIRECT: str = "vein-login://callback"
 /// The permissions vein asked for later on. A login from before lacks them.
 pub const SEE_TOP: str = "user-top-read"
 pub const LIKE: str = "user-library-modify"
-priv const SCOPES: str = "playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state $SEE_TOP $LIKE"
+pub const EDIT_LISTS: str = "playlist-modify-private"
+priv const SCOPES: str = "playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state $SEE_TOP $LIKE $EDIT_LISTS playlist-modify-public"
 priv const API: str = "https://api.spotify.com/v1"
 priv const SONG_FIELDS: str = "total,items(item(uri,name,duration_ms,artists(name),album(name,images)))"
 
@@ -69,6 +70,10 @@ pub enum Call {
     IsLiked { uri: str }
     /// Puts the song in Liked Songs, or takes it out.
     Like { uri: str, on: bool }
+    /// Asks who is logged in.
+    Me
+    /// Puts the song at the end of the playlist `list`.
+    AddTo { list: str, uri: str }
 }
 
 priv fn escaped(text: str) -> str {
@@ -114,6 +119,8 @@ pub fn Call.request(c: Call, login: Login, token: str, device: str) -> Request {
         }
         .IsLiked { uri } => read("me/library/contains?uris=${escaped(uri)}", token)
         .Like { uri, on } => .Fetch { method: if on { "PUT" } else { "DELETE" }, url: "$API/me/library?uris=${escaped(uri)}", token: token.clone(), body: "" }
+        .Me => read("me", token)
+        .AddTo { list, uri } => .Fetch { method: "POST", url: "$API/playlists/$list/items", token: token.clone(), body: "{\"uris\":[${std.json.encode(uri)}]}" }
         .PlaySongs { uris } => play("{\"uris\":${std.json.encode(uris)}}", token, device)
     }
 }
@@ -135,7 +142,10 @@ pub struct Tokens { pub access_token: str, pub expires_in: u64, pub refresh_toke
 struct Image { url: str }
 
 @derive(std.Json)
-struct ListEntry { id: str, name: str, images: Option<Vec<Image>> }
+struct ListEntry { id: str, name: str, images: Option<Vec<Image>>, owner: Option<User>, collaborative: bool = false }
+
+@derive(std.Json)
+pub struct User { pub id: str }
 
 @derive(std.Json)
 struct ListPage { total: u64, items: Vec<Option<ListEntry>> }
@@ -223,7 +233,10 @@ pub fn read_playlists(text: str) -> (Vec<Playlist>, u64) fails { std.json.Bad } 
     let page = std.json.decode<ListPage>(text)?
     let out: Vec<Playlist> = []
     for entry in page.items {
-        if entry is .Some(e) { out.push(Playlist { id: e.id.clone(), name: e.name.clone(), cover: smallest(e.images) }) }
+        if entry is .Some(e) {
+            let owner = if e.owner is .Some(o) { o.id.clone() } else { "" }
+            out.push(Playlist { id: e.id.clone(), name: e.name.clone(), cover: smallest(e.images), owner, shared: e.collaborative })
+        }
     }
     (out, page.total)
 }

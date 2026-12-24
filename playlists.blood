@@ -13,6 +13,9 @@ pub struct Playlist {
     pub cover: str
     /// Shown after the name: who an album is by, and its year.
     pub detail: str = ""
+    /// Who made it, and whether others may change it too.
+    pub owner: str = ""
+    pub shared: bool = false
 }
 
 /// The URI Spotify plays the playlist, album or artist `id` by.

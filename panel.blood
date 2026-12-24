@@ -74,6 +74,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 queue(s, c, mut v)
                 mini(s, c, mut v)
             }
+            .Choose => {
+                choose(s, c, mut v)
+                mini(s, c, mut v)
+            }
             .Player => match s.link {
                 .Playing | .Stopped => player(s, c, mut v)
                 .Starting => notice(s, c, mut v, "Starting the player", "The first time, vein downloads it from Spotify. That's 11 MB.", [])
@@ -185,7 +189,7 @@ pub fn clock(seconds: f64) -> str {
 
 /// The song's title, and its artist or a hint below it.
 priv fn names(s: State, c: Palette, mut v: ui.View<Msg>, width: f32, pt: f32) {
-    v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+    v.col("names", ui.Box { w: .Fixed { pt: width }, gap: 2.0 }) { mut v =>
         line(mut v, "title", if s.link is .Playing { s.track.title } else { "Nothing is playing" }, width, pt, ui.FACE_SEMIBOLD, c.ink)
         let below = if s.hint.is_empty() { s.track.artist } else { s.hint }
         if s.link is .Playing || !s.hint.is_empty() { line(mut v, "below", below, width, 13.0, ui.FACE_REGULAR, c.dim) }
@@ -204,9 +208,7 @@ priv fn player(s: State, c: Palette, mut v: ui.View<Msg>) {
             if s.can_keep() {
                 names(s, c, mut v, INNER - COVER - ICON - 11.0 * 2.0, 15.0)
                 let liked = s.track.liked == .Some(true)
-                v.row("end", ui.Box { w: .Fill, justify: .End }) { mut v =>
-                    icon_button(mut v, "like", if liked { "Remove from Liked Songs" } else { "Add to Liked Songs" }, if liked { "heart.fill" } else { "heart" }, ICON, 15.0, if liked { c.accent } else { c.dim }, clear, c, .Like)
-                }
+                icon_button(mut v, "like", if liked { "Remove from Liked Songs" } else { "Add to Liked Songs" }, if liked { "heart.fill" } else { "heart" }, ICON, 15.0, if liked { c.accent } else { c.dim }, clear, c, .Like)
             } else {
                 names(s, c, mut v, INNER - COVER - 11.0, 15.0)
             }
@@ -227,9 +229,11 @@ priv fn player(s: State, c: Palette, mut v: ui.View<Msg>) {
             icon_button(mut v, "repeat", if s.repeat { "Turn repeat off" } else { "Turn repeat on" }, "repeat", 34.0, 14.0, if s.repeat { c.accent } else { c.dim }, clear, c, .Repeat)
         }
         v.row("bottom", ui.Box { h: .Fixed { pt: BOTTOM }, gap: GAP, align: .Center }) { mut v =>
+            let buttons = if s.can_keep() { 3.0 } else { 2.0 }
             v.system_symbol("speaker", "speaker.wave.2.fill", 18.0, 12.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.ink })
             v.decorative()
-            slider(mut v, "level", "Volume", "${s.volume}%", s.volume.to_f32() / 100.0, INNER - 18.0 - ICON * 2.0 - GAP * 3.0, c, |to: f32, _done: bool| -> Msg { .Volume { to: std.f32.round(to * 100.0).to_u64() } })
+            slider(mut v, "level", "Volume", "${s.volume}%", s.volume.to_f32() / 100.0, INNER - 18.0 - (ICON + GAP) * buttons - GAP, c, |to: f32, _done: bool| -> Msg { .Volume { to: std.f32.round(to * 100.0).to_u64() } })
+            if s.can_keep() { icon_button(mut v, "choose", "Add to a playlist", "plus", ICON, 13.0, c.ink, c.fill, c, .Show { page: .Choose }) }
             icon_button(mut v, "queue", "Queue", "text.line.first.and.arrowtriangle.forward", ICON, 13.0, c.ink, c.fill, c, .Show { page: .Queue })
             icon_button(mut v, "library", "Playlists and search", "music.note.list", ICON, 13.0, c.ink, c.fill, c, .Show { page: .Library })
         }
@@ -337,7 +341,7 @@ priv fn head(s: State, c: Palette, mut v: ui.View<Msg>) {
             font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(if s.browse.query.is_empty() { c.dim } else { c.ink })
             corners: .Capsule, bg: .Some(c.fill), pad: ui.Insets.xy(12.0, 6.0)
         })
-        let label = if opened.is_empty() { "Search your playlists and Spotify" } else { "Search in ${s.playlist(opened).name}" }
+        let label = if opened.is_empty() { "Search Spotify" } else { "Search in ${s.playlist(opened).name}" }
         // A key of its own, so that a new list starts with a new field.
         v.field("field $opened", label, s.browse.query, ui.FieldSpec { h: .Fixed { pt: ICON }, style: st }, |move text: str| -> Msg { .Type { text } })
     } else {
@@ -354,6 +358,26 @@ priv fn back(c: Palette, mut v: ui.View<Msg>) { icon_button(mut v, "back", "Back
 
 priv fn page_title(mut v: ui.View<Msg>, text: str, c: Palette) {
     v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: ICON }, align: .Center }) { mut v => line(mut v, "text", text, INNER - ICON * 2.0 - 12.0, 14.0, ui.FACE_SEMIBOLD, c.ink) }
+}
+
+/// The playlists to add the current song to.
+priv fn choose(s: State, c: Palette, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { h: .Fixed { pt: HEAD }, gap: 6.0 }) { mut v =>
+        back(c, mut v)
+        page_title(mut v, "Add to a playlist", c)
+    }
+    v.scroll("choose", ui.Box { h: .Fixed { pt: ROWS_SHOWN * ROW } }) { mut v =>
+        let lists = s.shown_lists()
+        for i in 0..lists.len() {
+            v.stack_at("list", i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+                row_button(mut v, "Add to ${lists[i].name}", c, .AddTo { id: lists[i].id.clone() })
+                list_look(s, lists[i], INNER - 45.0, false, c, mut v)
+            }
+        }
+        if s.has_more() { button_row(mut v, "Show more", ui.Color.clear(), .More, c) }
+        let status = s.status()
+        if !status.is_empty() { note(mut v, "status", status, c) }
+    }
 }
 
 /// What comes next: the songs someone added, then those of the playlist.
@@ -374,6 +398,15 @@ priv fn queue(s: State, c: Palette, mut v: ui.View<Msg>) {
     }
 }
 
+/// A playlist's picture and names, `room` points wide.
+priv fn list_look(s: State, list: Playlist, room: f32, playing: bool, c: Palette, mut v: ui.View<Msg>) {
+    v.row("look", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+        v.decorative()
+        picture(mut v, s.cover(list.cover), 26.0, if list.id.starts_with(ARTIST) { 13.0 } else { 7.0 }, c, if list.id == LIKED { "heart.fill" } else if list.id == TOP { "flame.fill" } else { "music.note" })
+        v.row("names", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v => two_names(mut v, list.name, list.detail, room, playing, c) }
+    }
+}
+
 priv fn list_row(s: State, i: u64, list: Playlist, c: Palette, mut v: ui.View<Msg>) {
     let playing = s.source == uri_of(list.id)
     let pinned = s.pinned(list.id)
@@ -382,13 +415,7 @@ priv fn list_row(s: State, i: u64, list: Playlist, c: Palette, mut v: ui.View<Ms
     v.stack_at("list", i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
         let (label, msg): (str, Msg) = if s.logged_in() { ("Open ${list.name}", .OpenList { id: list.id.clone() }) } else { ("Play ${list.name}", .PlayList { id: list.id.clone() }) }
         row_button(mut v, label, c, move msg)
-        v.row("look", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
-            v.decorative()
-            picture(mut v, s.cover(list.cover), 26.0, if list.id.starts_with(ARTIST) { 13.0 } else { 7.0 }, c, if list.id == LIKED { "heart.fill" } else if list.id == TOP { "flame.fill" } else { "music.note" })
-            v.row("names", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                two_names(mut v, list.name, list.detail, INNER - 45.0 - if hovered { ICON * 2.0 } else { 0.0 }, playing, c)
-            }
-        }
+        list_look(s, list, INNER - 45.0 - if hovered { ICON * 2.0 } else { 0.0 }, playing, c, mut v)
         v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
             if pinned { icon_button(mut v, "remove", "Remove ${list.name}", "xmark", ICON, 11.0, end, ui.Color.clear(), c, .Remove { id: list.id.clone() }) }
             if s.logged_in() && !is_loose(list.id) { icon_button(mut v, "start", "Play ${list.name}", "play.fill", ICON, 12.0, end, ui.Color.clear(), c, .PlayList { id: list.id.clone() }) }

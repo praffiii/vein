@@ -235,3 +235,23 @@ test "the heart shows what Spotify says, changes at once, and is asked again whe
         assert s.track.liked == .Some(true) && s.browse.connecting && fetched().is_empty()
     }
 }
+
+test "a song can be added to the playlists the person may change" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = logged_in()?
+        hear(mut s, song())
+        reply(mut s, 200, TOKENS)
+        reply(mut s, 200, "{\"total\":3,\"items\":[{\"id\":\"a\",\"name\":\"Mine\",\"owner\":{\"id\":\"ada\"}},{\"id\":\"b\",\"name\":\"Followed\",\"owner\":{\"id\":\"bo\"}},{\"id\":\"c\",\"name\":\"Ours\",\"owner\":{\"id\":\"bo\"},\"collaborative\":true}]}")
+        reply(mut s, 200, "[false]")
+        let _ = Spy.asked()
+        s.update(.Show { page: .Choose })
+        assert fetched() == ["me"] && s.shown_lists().is_empty()
+        reply(mut s, 200, "{\"id\":\"ada\"}")
+        assert s.shown_lists().len() == 2 && s.shown_lists()[0].id == "a" && s.shown_lists()[1].id == "c" && s.status() == ""
+        let _ = Spy.asked()
+        s.update(.AddTo { id: "c" })
+        assert s.page == .Player && fetched() == ["playlists/c/items{\"uris\":[\"spotify:track:1\"]}"]
+        reply(mut s, 201, "{\"snapshot_id\":\"x\"}")
+        assert s.hint == "Added to Ours"
+    }
+}

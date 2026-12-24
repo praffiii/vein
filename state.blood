@@ -30,9 +30,10 @@ pub struct Track {
     pub liked: Option<bool> = .None
 }
 
-/// What the panel shows. The small player comes first, the others open from it.
+/// What the panel shows. The small player comes first, the others open from it. `Choose` picks the
+/// playlist to add the current song to.
 @derive(Copy, Eq, Show)
-pub enum Page { Player, Library, Queue }
+pub enum Page { Player, Library, Queue, Choose }
 
 /// A song that comes next. `added` tells the ones someone put in the queue from the playlist's own.
 pub struct Queued { pub song: Song, pub added: bool }
@@ -104,6 +105,8 @@ pub enum Msg {
     PlayList { id: str }
     Remove { id: str }
     OpenList { id: str }
+    /// Adds the current song to this playlist.
+    AddTo { id: str }
     PlaySong { uri: str }
     /// Puts a song in the queue.
     AddToQueue { uri: str }
@@ -192,9 +195,15 @@ priv fn read_queue(mut s: State) needs { Mac } {
 }
 
 /// Shows `page`. The queue is read again each time.
-priv fn show(mut s: State, page: Page) needs { Mac } {
+priv fn show(mut s: State, page: Page) needs { Mac, std.sys.Fs } {
+    if page is .Choose && !s.may(EDIT_LISTS) { return }
     s.page = page
     if page is .Queue { read_queue(mut s) }
+    if page is .Choose {
+        s.browse.limit = ROWS
+        s.browse.stuck = false
+        s.fill()
+    }
 }
 
 /// Saves the pins, telling the person if that failed.
@@ -380,6 +389,10 @@ priv fn handle(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Random }
         .OpenList { id } => {
             if id == TOP && !s.may(SEE_TOP) { return }
             s.open_list(id)
+            s.fill()
+        }
+        .AddTo { id } => {
+            s.add_to(id)
             s.fill()
         }
         .PlaySong { uri } => {

@@ -226,7 +226,12 @@ priv fn player(s: State, c: Palette, mut v: ui.View<Msg>) {
             icon_button(mut v, "previous", "Previous song", "backward.fill", 34.0, 16.0, c.ink, clear, c, .Previous)
             play_button(s, c, mut v, CONTROLS, 18.0, c.fill)
             icon_button(mut v, "next", "Next song", "forward.fill", 34.0, 16.0, c.ink, clear, c, .Next)
-            icon_button(mut v, "repeat", if s.repeat { "Turn repeat off" } else { "Turn repeat on" }, "repeat", 34.0, 14.0, if s.repeat { c.accent } else { c.dim }, clear, c, .Repeat)
+            let repeat = match s.repeat {
+                .Off => "Turn repeat on"
+                .Context => "Repeat only this song"
+                .Track => "Turn repeat off"
+            }
+            icon_button(mut v, "repeat", repeat, if s.repeat is .Track { "repeat.1" } else { "repeat" }, 34.0, 14.0, if s.repeat is .Off { c.dim } else { c.accent }, clear, c, .Repeat)
         }
         v.row("bottom", ui.Box { h: .Fixed { pt: BOTTOM }, gap: GAP, align: .Center }) { mut v =>
             let buttons = if s.can_keep() { 3.0 } else { 2.0 }

@@ -60,7 +60,7 @@ pub struct State {
     pub source: str = ""
     pub volume: u64 = 0
     pub shuffle: bool = false
-    pub repeat: bool = false
+    pub repeat: Repeat = .Off
     /// Clock time of the latest event or tick.
     pub now: u64 = 0
     /// Where the person is dragging the position to.
@@ -281,7 +281,7 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
         .PlaybackState { status, item, context, position, volume, options } => {
             s.volume = volume
             s.shuffle = options.shuffle
-            s.repeat = options.repeat != "off"
+            s.repeat = options.repeat
             s.source = if context is .Some(c) { c.uri.clone() } else { "" }
             if item is .Some(i) {
                 let d = i.decorations
@@ -305,7 +305,7 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
         }
         .OptionsChanged { options } => {
             s.shuffle = options.shuffle
-            s.repeat = options.repeat != "off"
+            s.repeat = options.repeat
         }
         .PositionSync { position } => moved(mut s, position)
         .QueueChanged { upcoming } => {
@@ -378,8 +378,8 @@ priv fn handle(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Random }
             Mac.ask(.Tell { command: .Shuffle { on: s.shuffle } })
         }
         .Repeat => {
-            s.repeat = !s.repeat
-            Mac.ask(.Tell { command: .Repeat { on: s.repeat } })
+            s.repeat = s.repeat.next()
+            Mac.ask(.Tell { command: .Repeat { mode: s.repeat } })
         }
         .Seek { to, done } => {
             let at = to * s.track.length

@@ -56,7 +56,7 @@ test "a playing song is shown, counted on by the clock and never past its end" {
     provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let s = fresh()
         hear(mut s, song())
-        assert s.link == .Playing && s.volume == 64 && s.shuffle && !s.repeat
+        assert s.link == .Playing && s.volume == 64 && s.shuffle && s.repeat == .Off
         assert s.track.album == "Satellites" && s.track.length == 200.0 && s.source == "spotify:playlist:$PIN"
         assert Spy.asked() == [vein.Request.Title { text: "Slow Orbit – North Pier, Ada" }, now_playing(50.5, false), .LoadCover { url: "https://i.scdn.co/image/a", px: 192 }]
         assert s.position() == 50.5
@@ -214,7 +214,7 @@ test "changes made elsewhere arrive one by one" {
         hear(mut s, .Heard { text: "{\"type\":\"volume_changed\",\"volume\":20}" })
         assert s.volume == 20 && Spy.asked().contains(.KeepVolume { percent: 20 })
         hear(mut s, .Heard { text: "{\"type\":\"options_changed\",\"options\":{\"shuffle\":false,\"repeat\":\"context\"}}" })
-        assert !s.shuffle && s.repeat
+        assert !s.shuffle && s.repeat == .Context
         hear(mut s, .Heard { text: "{\"type\":\"position_sync\",\"position\":{\"position_ms\":70000,\"timestamp_ms\":1,\"speed\":0}}" })
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
         s.update(.Tick)
@@ -272,6 +272,22 @@ test "the panel starts with the small player each time, and with the playlists w
     }
 }
 
+test "the repeat button goes from the playlist to the song to off" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = fresh()
+        hear(mut s, song())
+        let _ = Spy.asked()
+        s.update(.Repeat)
+        s.update(.Repeat)
+        s.update(.Repeat)
+        assert Spy.asked() == [tell(.Repeat { mode: .Context }), tell(.Repeat { mode: .Track }), tell(.Repeat { mode: .Off })]
+        hear(mut s, .Heard { text: "{\"type\":\"options_changed\",\"options\":{\"shuffle\":false,\"repeat\":\"track\"}}" })
+        assert s.repeat == .Track
+    }
+}
+
+fn switch(of: str, on: bool) -> str { "{\"type\":\"command\",\"command\":\"set_repeat_$of\",\"enabled\":$on}" }
+
 test "commands are written as the player reads them" {
     assert vein.Command.PlayUri { uri: "spotify:playlist:$PIN" }.messages()
         == ["{\"type\":\"command\",\"command\":\"play\",\"uri\":\"spotify:playlist:$PIN\"}"]
@@ -279,10 +295,9 @@ test "commands are written as the player reads them" {
     assert vein.Command.AddToQueue { uri: "spotify:track:9" }.messages() == ["{\"type\":\"command\",\"command\":\"add_to_queue\",\"uri\":\"spotify:track:9\"}"]
     assert vein.Command.ReadQueue.messages() == ["{\"type\":\"command\",\"command\":\"get_queue\",\"limit\":50}"]
     assert vein.Command.Skip { songs: 2 }.messages() == ["{\"type\":\"command\",\"command\":\"skip_next\"}", "{\"type\":\"command\",\"command\":\"skip_next\"}"]
-    assert vein.Command.Repeat { on: true }.messages() == [
-        "{\"type\":\"command\",\"command\":\"set_repeat_track\",\"enabled\":false}"
-        "{\"type\":\"command\",\"command\":\"set_repeat_context\",\"enabled\":true}"
-    ]
+    assert vein.Command.Repeat { mode: .Off }.messages() == [switch("track", false), switch("context", false)]
+    assert vein.Command.Repeat { mode: .Context }.messages() == [switch("track", false), switch("context", true)]
+    assert vein.Command.Repeat { mode: .Track }.messages() == [switch("context", false), switch("track", true)]
 }
 
 test "the events mac/vein.m writes decode" {

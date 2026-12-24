@@ -11,8 +11,7 @@ pub enum Command {
     Previous
     Seek { ms: u64 }
     Shuffle { on: bool }
-    /// Repeats the playlist, not the song.
-    Repeat { on: bool }
+    Repeat { mode: Repeat }
     Volume { percent: u64 }
     /// Plays the song after the ones already added.
     AddToQueue { uri: str }
@@ -36,7 +35,12 @@ pub fn Command.messages(c: Command) -> Vec<str> {
         .Previous => [message("skip_prev", "")]
         .Seek { ms } => [message("seek", ",\"position_ms\":$ms")]
         .Shuffle { on } => [message("set_shuffle", ",\"enabled\":$on")]
-        .Repeat { on } => [message("set_repeat_track", ",\"enabled\":false"), message("set_repeat_context", ",\"enabled\":$on")]
+        // The player keeps two switches. The one that must be off goes first.
+        .Repeat { mode } => match mode {
+            .Off => [message("set_repeat_track", ",\"enabled\":false"), message("set_repeat_context", ",\"enabled\":false")]
+            .Context => [message("set_repeat_track", ",\"enabled\":false"), message("set_repeat_context", ",\"enabled\":true")]
+            .Track => [message("set_repeat_context", ",\"enabled\":false"), message("set_repeat_track", ",\"enabled\":true")]
+        }
         .Volume { percent } => [message("set_volume", ",\"volume\":$percent")]
         .AddToQueue { uri } => [message("add_to_queue", ",\"uri\":${std.json.encode(uri)}")]
         .ReadQueue => [message("get_queue", ",\"limit\":$QUEUE")]
@@ -67,8 +71,22 @@ pub struct Upcoming { pub source: str, pub item: Item }
 @derive(Copy, std.Json)
 pub struct Position { pub position_ms: f64, pub speed: f64 }
 
-@derive(std.Json)
-pub struct Options { pub shuffle: bool, pub repeat: str }
+@derive(Copy, std.Json)
+pub struct Options { pub shuffle: bool, pub repeat: Repeat }
+
+/// `Context` repeats the playlist or album, `Track` the song.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Repeat { Off, Context, Track }
+
+/// The mode a click on the repeat button changes to, in the order of Spotify's own button.
+pub fn Repeat.next(r: Repeat) -> Repeat {
+    match r {
+        .Off => .Context
+        .Context => .Track
+        .Track => .Off
+    }
+}
 
 /// What the song is played from.
 @derive(std.Json)

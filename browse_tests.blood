@@ -209,3 +209,29 @@ test "the most played songs need a permission older logins lack, and play one by
         assert fetched() == ["me/player/play?device_id={\"uris\":[\"spotify:track:1\"]}"]
     }
 }
+
+test "the heart shows what Spotify says, changes at once, and is asked again when Spotify refuses" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = with_library()?
+        hear(mut s, song())
+        assert fetched() == ["me/library/contains?uris=spotify%3Atrack%3A1"]
+        reply(mut s, 200, "[true]")
+        assert s.track.liked == .Some(true) && fetched().is_empty()
+        s.update(.Like)
+        assert s.track.liked == .Some(false)
+        assert Spy.asked() == [vein.Request.Fetch { method: "DELETE", url: "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A1", token: "T1", body: "" }]
+        // The player's next message about the same song keeps the heart as it is.
+        hear(mut s, song())
+        assert s.track.liked == .Some(false)
+        reply(mut s, 403, "")
+        assert s.track.liked.is_none() && !s.hint.is_empty()
+        s.update(.Like)
+        assert s.track.liked == .Some(true) && fetched() == ["me/library?uris=spotify%3Atrack%3A1"]
+        reply(mut s, 200, "")
+        assert fetched().is_empty()
+
+        s.account.scopes = "user-library-read"
+        s.update(.Like)
+        assert s.track.liked == .Some(true) && s.browse.connecting && fetched().is_empty()
+    }
+}

@@ -14,7 +14,8 @@ pub fn is_loose(id: str) -> bool { id == LIKED || id == TOP }
 pub const REDIRECT: str = "vein-login://callback"
 /// The permissions vein asked for later on. A login from before lacks them.
 pub const SEE_TOP: str = "user-top-read"
-priv const SCOPES: str = "playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state $SEE_TOP"
+pub const LIKE: str = "user-library-modify"
+priv const SCOPES: str = "playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state $SEE_TOP $LIKE"
 priv const API: str = "https://api.spotify.com/v1"
 priv const SONG_FIELDS: str = "total,items(item(uri,name,duration_ms,artists(name),album(name,images)))"
 
@@ -64,6 +65,10 @@ pub enum Call {
     /// Plays `list` from the song `uri` on, or from its start when that is empty.
     PlayFrom { list: str, uri: str }
     PlaySongs { uris: Vec<str> }
+    /// Asks whether the song is in Liked Songs.
+    IsLiked { uri: str }
+    /// Puts the song in Liked Songs, or takes it out.
+    Like { uri: str, on: bool }
 }
 
 priv fn escaped(text: str) -> str {
@@ -107,6 +112,8 @@ pub fn Call.request(c: Call, login: Login, token: str, device: str) -> Request {
             let offset = if uri.is_empty() { "" } else { ",\"offset\":{\"uri\":${std.json.encode(uri)}}" }
             play("{\"context_uri\":${std.json.encode(uri_of(list))}$offset}", token, device)
         }
+        .IsLiked { uri } => read("me/library/contains?uris=${escaped(uri)}", token)
+        .Like { uri, on } => .Fetch { method: if on { "PUT" } else { "DELETE" }, url: "$API/me/library?uris=${escaped(uri)}", token: token.clone(), body: "" }
         .PlaySongs { uris } => play("{\"uris\":${std.json.encode(uris)}}", token, device)
     }
 }

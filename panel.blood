@@ -201,7 +201,15 @@ priv fn player(s: State, c: Palette, mut v: ui.View<Msg>) {
     v.col("player", ui.Box { gap: GAP }) { mut v =>
         v.row("song", ui.Box { h: .Fixed { pt: COVER }, gap: 11.0, align: .Center }) { mut v =>
             picture(mut v, s.cover(s.track.cover), COVER, 12.0, c)
-            names(s, c, mut v, INNER - COVER - 11.0, 15.0)
+            if s.can_keep() {
+                names(s, c, mut v, INNER - COVER - ICON - 11.0 * 2.0, 15.0)
+                let liked = s.track.liked == .Some(true)
+                v.row("end", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                    icon_button(mut v, "like", if liked { "Remove from Liked Songs" } else { "Add to Liked Songs" }, if liked { "heart.fill" } else { "heart" }, ICON, 15.0, if liked { c.accent } else { c.dim }, clear, c, .Like)
+                }
+            } else {
+                names(s, c, mut v, INNER - COVER - 11.0, 15.0)
+            }
         }
         let now = clock(s.position())
         let length = clock(s.track.length)

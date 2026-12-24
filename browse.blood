@@ -182,6 +182,25 @@ priv fn State.busy_searching(s: State) -> bool {
     false
 }
 
+/// Whether the current song is one the login can keep. Podcasts and files on a disk aren't.
+pub fn State.can_keep(s: State) -> bool { s.logged_in() && s.track.uri.starts_with("spotify:track:") }
+
+/// Drops what was read of `id`, because it has changed.
+priv fn State.forget(mut s: State, id: str) {
+    for i in 0..s.browse.lists.len() {
+        if s.browse.lists[i].list.id == id { s.browse.lists[i] = Songs { list: s.browse.lists[i].list.clone() } }
+    }
+}
+
+/// Shown at once. If Spotify refuses, vein asks it for the truth.
+pub fn State.like(mut s: State) {
+    if !s.can_keep() || !s.may(LIKE) { return }
+    let on = s.track.liked != .Some(true)
+    s.track.liked = .Some(on)
+    s.browse.stuck = false
+    s.account.ask_first(.Like { uri: s.track.uri.clone(), on })
+}
+
 /// Asks for whatever the screen still misses. Safe to call after any change.
 pub fn State.fill(mut s: State) needs { Mac, std.sys.Fs } {
     if s.logged_in() && s.open {
@@ -189,6 +208,7 @@ pub fn State.fill(mut s: State) needs { Mac, std.sys.Fs } {
         let kept: Vec<Call> = []
         for c in std.mem.take(mut s.account.waiting) {
             if c is .Songs { list, .. } { if list != s.browse.opened { continue } }
+            if c is .IsLiked { uri } { if uri != s.track.uri { continue } }
             kept.push(c.clone())
         }
         s.account.waiting = move kept
@@ -211,6 +231,7 @@ priv fn next_page(s: State) -> Option<Call> {
         if !l.complete() && needed { return .Some(.Songs { list: b.opened.clone(), from: l.read }) }
     }
     if b.library_at == 0 || b.library_read < b.library_total { return .Some(.Playlists { from: b.library_read }) }
+    if s.can_keep() && s.track.liked.is_none() { return .Some(.IsLiked { uri: s.track.uri.clone() }) }
     .None
 }
 
@@ -265,6 +286,12 @@ priv fn take(mut s: State, call: Call, text: str) needs { std.sys.Fs } fails { s
             let found = read_search(text)?
             if asked == s.browse.query.trim() { s.browse.found = move found }
         }
+        .IsLiked { uri } => {
+            let liked = std.json.decode<Vec<bool>>(text)?
+            // A click on the heart since then knows better.
+            if uri == s.track.uri && s.track.liked.is_none() { s.track.liked = .Some(liked.len() > 0 && liked[0]) }
+        }
+        .Like { .. } => s.forget(LIKED)
         .PlayFrom { .. } | .PlaySongs { .. } => {}
     }
 }
@@ -300,6 +327,7 @@ priv fn refused(mut s: State, call: Call, status: i64) needs { std.sys.Fs } {
         if !is_login || call is .LogIn { .. } { s.account.ask_first(call) }
         return
     }
+    if call is .Like { .. } { s.track.liked = .None }
     s.account.again = false
     s.account.waiting = []
     // Without this, fill() would ask for the same page right away.

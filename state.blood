@@ -26,6 +26,8 @@ pub struct Track {
     pub speed: f64 = 0.0
     pub read_at: u64 = 0
     pub paused: bool = true
+    /// Whether it is in Liked Songs. None until Spotify says so.
+    pub liked: Option<bool> = .None
 }
 
 /// What the panel shows. The small player comes first, the others open from it.
@@ -97,6 +99,8 @@ pub enum Msg {
     /// `to` is a share of the song. The player only hears the last one, when `done`.
     Seek { to: f64, done: bool }
     Volume { to: u64 }
+    /// The heart: puts the current song in Liked Songs, or takes it out.
+    Like
     PlayList { id: str }
     Remove { id: str }
     OpenList { id: str }
@@ -248,12 +252,14 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
             s.source = if context is .Some(c) { c.uri.clone() } else { "" }
             if item is .Some(i) {
                 let d = i.decorations
+                let liked: Option<bool> = if i.uri == s.track.uri { s.track.liked } else { .None }
                 s.link = .Playing
                 s.track = Track {
                     uri: i.uri.clone(), title: i.title(), artist: i.artists(), cover: i.cover("default")
                     album: if d.parent is .Some(p) { p.entity.decorations.identity.name.clone() } else { "" }
                     length: i.length()
                     paused: status != "playing" && status != "buffering"
+                    liked
                 }
                 if position is .Some(p) { moved(mut s, p) }
                 let cover = s.track.cover.clone()
@@ -352,6 +358,10 @@ priv fn handle(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Random }
         .Volume { to } => {
             s.volume = to
             Mac.ask(.Tell { command: .Volume { percent: to } })
+        }
+        .Like => {
+            s.like()
+            s.fill()
         }
         .PlayList { id } => {
             // Spotify's player isn't said to know artists, but its Web API is.

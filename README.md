@@ -1,12 +1,39 @@
-<img src="mac/icon.svg" width="96" alt="">
-
 # vein
+
+![vein's player, playlists and queue, each a small glass panel](docs/hero.png)
 
 A Spotify player for the macOS menu bar, written in [Blood](https://github.com/anomalyco/blood).
 
-vein is a small logo in the menu bar. Rest the pointer on it to see the current song. Click it for a small Liquid Glass player. Its two buttons at the bottom right open the queue, and your playlists with a search. Right-click it to quit vein. The keyboard's play, next and previous keys work too, once vein has played something.
+- **Plays by itself.** The Spotify app can stay closed.
+- **Your music.** Open your playlists and Liked Songs, or search all of Spotify.
+- **A queue.** See what comes next, add songs and skip ahead.
+- **Out of the way.** A small logo in the menu bar. Rest the pointer on it to see the current song, click it for the player, right-click it to quit.
+- **The keyboard's play, next and previous keys** work too, once vein has played something.
 
-vein plays the music itself, so the Spotify app can stay closed. The sound comes from [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window. vein downloads it from Spotify the first time and again when a build expires, which happens every 90 days.
+## vein and the Spotify app
+
+![Bar charts of memory, processor use, size and start time for vein and the Spotify app. The table below has the same numbers.](docs/comparison.png)
+
+| | vein | Spotify app |
+|---|--:|--:|
+| Memory while playing, window closed | 118 MB | 860 MB |
+| Memory while playing, window open | 166 MB | 975 MB |
+| Processor while playing, window closed | 1.8% of a core | 2.7% of a core |
+| Processor while playing, window open | 2.4% of a core | 43.2% of a core |
+| Size on disk | 28 MB | 460 MB |
+| Start | 0.19 s | 0.67 s |
+
+The numbers show vein's worst run against the Spotify app's best, on one Mac: Apple M4, 16 GB, macOS 27.0.1, vein 0.2.0, Spotify 1.3.14, December 2026.
+
+- **Memory** is what Activity Monitor counts, added up over all processes of the app, after it settled. Right after opening its panel, vein took up to 206 MB for a moment.
+- **Size** counts vein (2.6 MB) and the player it downloads from Spotify (25.6 MB).
+- **Start** is the time until vein's logo can be clicked, or until Spotify's window shows. Each app was started five times, and had been opened shortly before.
+
+The Spotify app also does much more. vein has no podcasts, lyrics, downloads for offline listening or recommendations, and it can't edit playlists.
+
+## How it plays
+
+The sound comes from [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window. vein downloads it from Spotify the first time and again when a build expires, which happens every 90 days.
 
 ## Build and run
 

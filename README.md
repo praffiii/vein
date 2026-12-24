@@ -2,7 +2,7 @@
 
 A Spotify player for the macOS menu bar, written in [Blood](https://github.com/anomalyco/blood).
 
-The menu bar shows the current song. Click it for a Liquid Glass panel with the cover, position, controls, volume and your playlists. Right-click it to quit vein.
+The menu bar shows the current song. Click it for a Liquid Glass panel with the cover, position, controls, volume and your playlists. Right-click it to quit vein. The keyboard's play, next and previous keys work too, once vein has played something.
 
 vein plays the music itself, so the Spotify app can stay closed. The sound comes from [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window. vein downloads it from Spotify the first time and again when a build expires, which happens every 90 days.
 

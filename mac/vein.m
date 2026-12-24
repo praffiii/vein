@@ -2,6 +2,7 @@
 // event, read with vein_next() after the descriptor from vein_start() becomes readable.
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
+#import <MediaPlayer/MediaPlayer.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -68,6 +69,39 @@ void vein_tell(const uint8_t *message, size_t n) {
     NSURLSessionWebSocketMessage *m = [[NSURLSessionWebSocketMessage alloc] initWithString:text_of(message, n)];
     // A lost socket is noticed by hear().
     [g_socket sendMessage:m completionHandler:^(NSError *error) { (void)error; }];
+}
+
+// macOS sends the media keys to the app that last said it plays something and takes these commands.
+static void take_media_keys(void) {
+    MPRemoteCommandCenter *c = MPRemoteCommandCenter.sharedCommandCenter;
+    void (^on)(MPRemoteCommand *, NSDictionary *) = ^(MPRemoteCommand *command, NSDictionary *event) {
+        [command addTargetWithHandler:^(MPRemoteCommandEvent *e) {
+            (void)e;
+            push(event);
+            return MPRemoteCommandHandlerStatusSuccess;
+        }];
+    };
+    on(c.togglePlayPauseCommand, @{ @"kind" : @"toggle" });
+    on(c.playCommand, @{ @"kind" : @"set_paused", @"paused" : @NO });
+    on(c.pauseCommand, @{ @"kind" : @"set_paused", @"paused" : @YES });
+    on(c.nextTrackCommand, @{ @"kind" : @"skip", @"forward" : @YES });
+    on(c.previousTrackCommand, @{ @"kind" : @"skip", @"forward" : @NO });
+    [c.changePlaybackPositionCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) {
+        push(@{ @"kind" : @"seek_to", @"seconds" : @(((MPChangePlaybackPositionCommandEvent *)e).positionTime) });
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+}
+
+void vein_now_playing(const uint8_t *title, size_t title_n, const uint8_t *artist, size_t artist_n, double length, double position, uint32_t paused) {
+    MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+    center.nowPlayingInfo = @{
+        MPMediaItemPropertyTitle : text_of(title, title_n),
+        MPMediaItemPropertyArtist : text_of(artist, artist_n),
+        MPMediaItemPropertyPlaybackDuration : @(length),
+        MPNowPlayingInfoPropertyElapsedPlaybackTime : @(position),
+        MPNowPlayingInfoPropertyPlaybackRate : @(paused ? 0.0 : 1.0),
+    };
+    center.playbackState = paused ? MPNowPlayingPlaybackStatePaused : MPNowPlayingPlaybackStatePlaying;
 }
 
 void vein_keep_volume(uint32_t percent) { [NSUserDefaults.standardUserDefaults setInteger:percent forKey:@"volume"]; }
@@ -177,9 +211,10 @@ void vein_look_up(const uint8_t *playlist_id, size_t n) {
     NSURLComponents *c = [NSURLComponents componentsWithString:@"https://open.spotify.com/oembed"];
     c.queryItems = @[ [NSURLQueryItem queryItemWithName:@"url" value:[@"https://open.spotify.com/playlist/" stringByAppendingString:pid]] ];
     download(c.URL, ^(NSData *body) {
-        id info = body ? [NSJSONSerialization JSONObjectWithData:body options:0 error:nil] : nil;
-        id name = [info isKindOfClass:NSDictionary.class] ? info[@"title"] : nil;
-        id cover = [info isKindOfClass:NSDictionary.class] ? info[@"thumbnail_url"] : nil;
+        id json = body ? [NSJSONSerialization JSONObjectWithData:body options:0 error:nil] : nil;
+        NSDictionary *info = [json isKindOfClass:NSDictionary.class] ? json : nil;
+        id name = info[@"title"];
+        id cover = info[@"thumbnail_url"];
         if (![name isKindOfClass:NSString.class]) return push(@{ @"kind" : @"not_found" });
         push(@{ @"kind" : @"found", @"id" : pid, @"name" : name, @"cover" : [cover isKindOfClass:NSString.class] ? cover : @"" });
     });
@@ -250,6 +285,7 @@ int32_t vein_start(void) {
     // Not earlier: AppKit sets its own handler while the app launches.
     [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(takeOverQuit:) name:NSApplicationDidFinishLaunchingNotification object:nil];
     [NSApp addObserver:target forKeyPath:@"effectiveAppearance" options:NSKeyValueObservingOptionInitial context:NULL];
+    take_media_keys();
     return g_pipe[0];
 }
 

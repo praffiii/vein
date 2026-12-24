@@ -41,6 +41,10 @@ fn song() -> vein.Event { .Heard { text: PLAYBACK.clone() } }
 
 fn tell(command: vein.Command) -> vein.Request { .Tell { command: command.clone() } }
 
+fn now_playing(position: f64, paused: bool) -> vein.Request {
+    .NowPlaying { title: "Slow Orbit", artist: "North Pier, Ada", length: 200.0, position, paused }
+}
+
 fn fresh() -> vein.State { vein.State { wake_fd: 0, pins_path: PINS.clone() } }
 
 fn hear(mut s: vein.State, move event: vein.Event) needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock } {
@@ -54,7 +58,7 @@ test "a playing song is shown, counted on by the clock and never past its end" {
         hear(mut s, song())
         assert s.link == .Playing && s.volume == 64 && s.shuffle && !s.repeat
         assert s.track.album == "Satellites" && s.track.length == 200.0 && s.source == "spotify:playlist:$PIN"
-        assert Spy.asked() == [vein.Request.LoadCover { url: "https://i.scdn.co/image/a" }, .Title { text: "Slow Orbit – North Pier, Ada" }]
+        assert Spy.asked() == [vein.Request.LoadCover { url: "https://i.scdn.co/image/a" }, .Title { text: "Slow Orbit – North Pier, Ada" }, now_playing(50.5, false)]
         assert s.position() == 50.5
         std.sys.Clock.TestControl.advance(std.time.seconds(10))
         s.update(.Tick)
@@ -76,7 +80,7 @@ test "pausing stops the clock where it was" {
         assert s.track.paused && s.position() == 60.5
         assert Spy.asked().contains(tell(.Pause))
         s.update(.PlayPause)
-        assert !s.track.paused && Spy.asked() == [tell(.Play)]
+        assert !s.track.paused && Spy.asked() == [tell(.Play), now_playing(60.5, false)]
     }
 }
 
@@ -179,6 +183,25 @@ test "the panel follows the player from its first run to a song" {
         let _ = Spy.asked()
         s.update(.StartPlayer)
         assert s.link == .Starting && Spy.asked() == [vein.Request.StartPlayer]
+    }
+}
+
+test "media keys control the song, and do nothing before there is one" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test } {
+        let s = fresh()
+        hear(mut s, .Toggle)
+        assert Spy.asked() == [vein.Request.Title { text: "" }]
+        hear(mut s, song())
+        let _ = Spy.asked()
+        hear(mut s, .SetPaused { paused: false })
+        assert !Spy.asked().contains(tell(.Play))
+        hear(mut s, .Toggle)
+        let asked = Spy.asked()
+        assert s.track.paused && asked.contains(tell(.Pause)) && asked.contains(now_playing(50.5, true))
+        hear(mut s, .Skip { forward: true })
+        assert Spy.asked().contains(tell(.Next))
+        hear(mut s, .SeekTo { seconds: 12.0 })
+        assert s.position() == 12.0 && Spy.asked().contains(tell(.Seek { ms: 12000 }))
     }
 }
 

@@ -13,7 +13,7 @@ Package {
         macos: Link {
             c_sources: ["mac/vein.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
-            frameworks: ["AppKit", "ImageIO"]
+            frameworks: ["AppKit", "ImageIO", "MediaPlayer"]
         }
     }
 }

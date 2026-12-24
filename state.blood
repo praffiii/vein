@@ -157,6 +157,10 @@ priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs }
         .Appearance { dark } => s.dark = dark
         .Heard { text } => if read_message(text) is .Some(message) { s.hear(message) }
         .PlayerExit { code } => s.link = if code == 3 { .NoKey } else { .Failed }
+        .Toggle => play_pause(mut s)
+        .SetPaused { paused } => if paused != s.track.paused { play_pause(mut s) }
+        .Skip { forward } => Mac.ask(.Tell { command: if forward { .Next } else { .Previous } })
+        .SeekTo { seconds } => seek(mut s, seconds)
         .Cover { url } => s.arrived.push(url)
         .Found { id, name, cover } => {
             for p in s.pins { if p.id == id { return } }
@@ -212,10 +216,34 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
     }
 }
 
-/// Takes in every waiting event, then brings the menu bar title up to date.
+/// Takes in every waiting event, then brings what macOS shows up to date.
 priv fn receive_all(mut s: State) needs { Mac, std.sys.Fs } {
     while Mac.next() is .Some(event) { s.receive(event) }
     Mac.ask(.Title { text: s.menu_title() })
+    show_playing(s)
+}
+
+priv fn show_playing(s: State) needs { Mac } {
+    if !(s.link is .Playing) { return }
+    let t = s.track
+    Mac.ask(.NowPlaying { title: t.title.clone(), artist: t.artist.clone(), length: t.length, position: s.position(), paused: t.paused })
+}
+
+/// Shown at once. The player's answer then confirms or corrects it.
+priv fn play_pause(mut s: State) needs { Mac } {
+    if !(s.link is .Playing) { return }
+    s.track.position = s.position()
+    s.track.read_at = s.now
+    s.track.paused = !s.track.paused
+    s.track.speed = if s.track.paused { 0.0 } else { 1.0 }
+    Mac.ask(.Tell { command: if s.track.paused { .Pause } else { .Play } })
+}
+
+priv fn seek(mut s: State, to: f64) needs { Mac } {
+    s.seeking = .None
+    s.track.position = to
+    s.track.read_at = s.now
+    Mac.ask(.Tell { command: .Seek { ms: (std.num.max(to, 0.0) * 1000.0).to_u64() } })
 }
 
 pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clock } {
@@ -226,12 +254,8 @@ pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clo
         .Focus { on } => if s.focused && !on { close(mut s) } else { s.focused = on }
         .Close => close(mut s)
         .PlayPause => {
-            // Shown at once. The player's answer then confirms or corrects it.
-            s.track.position = s.position()
-            s.track.read_at = s.now
-            s.track.paused = !s.track.paused
-            s.track.speed = if s.track.paused { 0.0 } else { 1.0 }
-            Mac.ask(.Tell { command: if s.track.paused { .Pause } else { .Play } })
+            play_pause(mut s)
+            show_playing(s)
         }
         .Next => Mac.ask(.Tell { command: .Next })
         .Previous => Mac.ask(.Tell { command: .Previous })
@@ -245,14 +269,7 @@ pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clo
         }
         .Seek { to, done } => {
             let at = to * s.track.length
-            if done {
-                s.seeking = .None
-                s.track.position = at
-                s.track.read_at = s.now
-                Mac.ask(.Tell { command: .Seek { ms: (at * 1000.0).to_u64() } })
-            } else {
-                s.seeking = .Some(at)
-            }
+            if done { seek(mut s, at) } else { s.seeking = .Some(at) }
         }
         .Volume { to } => {
             s.volume = to

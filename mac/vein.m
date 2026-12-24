@@ -111,19 +111,17 @@ void vein_play_pause(void) { dispatch_async(g_spotify, ^{ send_event('spfy', 'Pl
 void vein_next_track(void) { dispatch_async(g_spotify, ^{ send_event('spfy', 'Next', nil, nil); }); }
 void vein_previous_track(void) { dispatch_async(g_spotify, ^{ send_event('spfy', 'Prev', nil, nil); }); }
 
+// Nothing is read back after a change: for a moment Spotify still answers with the old value.
 void vein_seek(double seconds) {
     dispatch_async(g_spotify, ^{ set('pPos', [NSAppleEventDescriptor descriptorWithDouble:seconds]); });
-    vein_refresh();
 }
 
 void vein_set_shuffle(uint32_t on) {
     dispatch_async(g_spotify, ^{ set('pShu', [NSAppleEventDescriptor descriptorWithBoolean:on != 0]); });
-    vein_refresh();
 }
 
 void vein_set_repeat(uint32_t on) {
     dispatch_async(g_spotify, ^{ set('pRep', [NSAppleEventDescriptor descriptorWithBoolean:on != 0]); });
-    vein_refresh();
 }
 
 // A drag asks for many volumes a second: only the newest one waiting is sent.

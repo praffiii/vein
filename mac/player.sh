@@ -33,8 +33,8 @@ if [ -n "$key" ]; then "$soloist" setup-api-key --data-dir "$data" <<<"$key" >/d
 unset key
 
 run() {
-    "$soloist" --device-name vein --integrator-name vein --initial-volume "$1" --ws 127.0.0.1:0 \
-        --data-dir "$data" --cache-dir "$HOME/Library/Caches/vein-soloist" --cache-size 500
+    "$soloist" --device-name vein --integrator-name vein --initial-volume "$1" --volume-normalization normal \
+        --ws 127.0.0.1:0 --data-dir "$data" --cache-dir "$HOME/Library/Caches/vein-soloist" --cache-size 500
 }
 code=0
 run "$2" || code=$?

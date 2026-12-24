@@ -47,9 +47,24 @@ This is one Mac in December 2026, with vein in use for a day and the Spotify app
 
 The Spotify app also does much more. vein has no podcasts, lyrics, downloads for offline listening or recommendations, and it can only add songs to playlists, not remove or move them.
 
-## How it plays
+## How it works
 
-The sound comes from [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window. vein downloads it from Spotify the first time and again when a build expires, which happens every 90 days.
+The Spotify app is a window and a player in one. vein replaces the window and leaves the playing to [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window.
+
+```mermaid
+flowchart LR
+    you([You]) --> vein[vein<br>logo and panel]
+    vein -- play, pause, queue --> soloist[Soloist<br>hidden player]
+    vein -- playlists, search, heart, plus --> api[Spotify's Web API]
+    soloist <-- songs --> spotify[Spotify's servers]
+    soloist --> sound([Your speakers])
+```
+
+1. You click a song in vein.
+2. vein tells Soloist what to play, over a connection that stays on your Mac. For some songs it asks Spotify's Web API to start them on Soloist instead.
+3. Soloist gets the song from Spotify and plays it. It is logged in with your Premium account, and Spotify sees it as a device called "vein".
+
+vein starts Soloist when it opens and stops it when it quits. It downloads Soloist from Spotify the first time, and again when a build expires, which happens every 90 days. So vein needs the internet and your Premium account, but not the Spotify app.
 
 ## Install
 

@@ -53,6 +53,8 @@ pub enum Event {
     SeekTo { seconds: f64 }
 
     Cover { url: str, px: u64 }
+    /// The cover couldn't be downloaded or read.
+    NoCover { url: str }
     /// `status` is 0 when Spotify couldn't be reached.
     Answer { status: i64, text: str }
     /// Empty when the person closed the login page.

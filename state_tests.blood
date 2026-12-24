@@ -306,3 +306,17 @@ test "after many covers, old ones make room for the current song's" {
         assert s.covers.len() == vein.MAX_COVERS && s.covers[0].url == "https://i.scdn.co/image/a"
     }
 }
+
+test "a cover that failed to load is asked for again when the panel opens" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = fresh()
+        let load = vein.Request.LoadCover { url: "https://i.scdn.co/image/a", px: 192 }
+        hear(mut s, song())
+        assert Spy.asked().contains(load)
+        hear(mut s, .NoCover { url: "https://i.scdn.co/image/a" })
+        assert !Spy.asked().contains(load)
+        std.sys.Clock.TestControl.advance(std.time.seconds(1))
+        hear(mut s, click())
+        assert Spy.asked().contains(load)
+    }
+}

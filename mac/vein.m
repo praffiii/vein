@@ -186,7 +186,7 @@ void vein_load_cover(const uint8_t *address, size_t n, uint64_t px) {
     if (!url || !is_cover_url(url)) return;
     download(url, ^(NSData *file) {
         NSData *pixels = file ? cover_pixels(file, px) : nil;
-        if (!pixels) return;
+        if (!pixels) return push(@{ @"kind" : @"no_cover", @"url" : key });
         [g_lock lock];
         g_covers[key] = pixels;
         [g_lock unlock];

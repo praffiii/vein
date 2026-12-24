@@ -38,8 +38,8 @@ pub enum Page { Player, Library, Queue, Choose }
 /// A song that comes next. `added` tells the ones someone put in the queue from the playlist's own.
 pub struct Queued { pub song: Song, pub added: bool }
 
-/// A cover, whose image is none while it loads.
-pub struct Cover { pub url: str, pub image: ui.ImageId }
+/// A cover, whose image is none while it loads. After `failed`, vein tries again when the panel opens.
+pub struct Cover { pub url: str, pub image: ui.ImageId, pub failed: bool = false }
 
 /// A cover macOS has loaded that the window hasn't uploaded yet.
 pub struct Arrived { pub url: str, pub px: u64 }
@@ -192,7 +192,7 @@ pub fn State.load_covers(mut s: State) needs { Mac } {
     }
     if s.covers.len() + missing.len() > MAX_COVERS {
         for c in std.mem.take(mut s.covers) {
-            if wanted.contains(c.url) { s.covers.push(Cover { url: c.url.clone(), image: c.image }) } else if !c.image.is_none() { s.dropped.push(c.image) }
+            if wanted.contains(c.url) { s.covers.push(Cover { url: c.url.clone(), image: c.image, failed: c.failed }) } else if !c.image.is_none() { s.dropped.push(c.image) }
         }
     }
     for url in missing {
@@ -243,6 +243,7 @@ priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs }
             s.screen_right = right
             s.open = true
             s.hint_at = s.now
+            for c in std.mem.take(mut s.covers) { if !c.failed { s.covers.push(Cover { url: c.url.clone(), image: c.image }) } }
             s.refresh_library()
         }
         .Appearance { dark } => s.dark = dark
@@ -253,6 +254,7 @@ priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs }
         .Skip { forward } => Mac.ask(.Tell { command: if forward { .Next } else { .Previous } })
         .SeekTo { seconds } => seek(mut s, seconds)
         .Cover { url, px } => s.arrived.push(Arrived { url, px })
+        .NoCover { url } => for i in 0..s.covers.len() { if s.covers[i].url == url { s.covers[i].failed = true } }
         .Answer { status, text } => s.answer(status, text)
         .Returned { url } => s.returned(url)
         .Found { id, name, cover } => {

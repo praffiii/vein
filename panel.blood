@@ -260,7 +260,8 @@ priv fn pin_row(s: State, i: u64, c: Palette, mut v: ui.View<Msg>) {
         v.row("look", ui.Box { h: .Fill, gap: 11.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 42.0, bottom: 0.0 } }) { mut v =>
             v.decorative()
             picture(mut v, s.cover(pin.cover), 34.0, 9.0, c)
-            line(mut v, "name", pin.name, PIN_NAME, 14.0, ui.FACE_REGULAR, c.ink)
+            let playing = s.source == pin.uri()
+            line(mut v, "name", pin.name, PIN_NAME, 14.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
         }
         v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             icon_button(mut v, "remove", "Remove ${pin.name}", "xmark", 34.0, 12.0, if hovered { c.ink } else { ui.Color.clear() }, ui.Color.clear(), c, .Remove { pin: i })

@@ -20,6 +20,7 @@ download() {
 }
 
 mkdir -p "$home"
+chmod 700 "$home"
 key=
 if [ "$1" = setup ]; then read -r key; fi
 exec 3<&0 </dev/null

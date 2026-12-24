@@ -5,7 +5,9 @@
 A Spotify player for the macOS menu bar, written in [Blood](https://github.com/anomalyco/blood).
 
 - **Plays by itself.** The Spotify app can stay closed.
-- **Your music.** Open your playlists and Liked Songs, or search all of Spotify.
+- **Your music.** Open your playlists, Liked Songs and the songs you played most this month.
+- **All of Spotify.** Search for songs, artists and albums.
+- **Keep what you like.** The heart puts the song in your Liked Songs, the plus in one of your playlists.
 - **A queue.** See what comes next, add songs and skip ahead.
 - **Out of the way.** A small logo in the menu bar. Rest the pointer on it to see the current song, click it for the player, right-click it to quit.
 - **The keyboard's play, next and previous keys** work too, once vein has played something.
@@ -29,22 +31,27 @@ The numbers show vein's worst run against the Spotify app's best, on one Mac: Ap
 - **Size** counts vein (2.6 MB) and the player it downloads from Spotify (25.6 MB).
 - **Start** is the time until vein's logo can be clicked, or until Spotify's window shows. Each app was started five times, and had been opened shortly before.
 
-The Spotify app also does much more. vein has no podcasts, lyrics, downloads for offline listening or recommendations, and it can't edit playlists.
+The Spotify app also does much more. vein has no podcasts, lyrics, downloads for offline listening or recommendations, and it can only add songs to playlists, not remove or move them.
 
 ## How it plays
 
 The sound comes from [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window. vein downloads it from Spotify the first time and again when a build expires, which happens every 90 days.
 
-## Build and run
+## Install
 
-Needs an Apple Silicon Mac with macOS 26 or newer, Xcode Command Line Tools, Spotify Premium and Blood 0.0.21.
+Needs an Apple Silicon Mac with macOS 26 or newer, and Spotify Premium.
+
+1. [Download vein](https://github.com/praffiii/vein/releases/latest/download/vein.zip), unzip it and move it to Applications.
+2. Open it. macOS stops it the first time, because vein isn't signed with a paid Apple developer account. Go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+
+Or build it yourself, with Xcode Command Line Tools and Blood 0.0.21:
 
 ```sh
 tools/bundle.sh
 open build/vein.app
 ```
 
-Then, once:
+Then set it up, once:
 
 1. Click vein, choose **Open the page**, generate a Soloist API key there and copy it. Then choose **Paste key**.
 2. In the Spotify app, on this Mac or on a phone in the same network, open the list of devices and pick **vein**. macOS may ask whether vein may find devices on your network, which this step needs.
@@ -58,14 +65,16 @@ vein shows your own playlists, private ones too, once it may read them. Spotify 
 1. In vein, open the playlists and choose **Show all my playlists**, then **Open the page**. Create an app there with **Web API** and the redirect URI `vein-login://callback`.
 2. Copy its Client ID and choose **Log in with it**. Your browser shows Spotify's page and closes it when you agree.
 
+If you logged in before version 0.3.0, vein asks you to log in once more when you first use the heart, the plus or your most played songs. They need new permissions.
+
 Then:
 
-- The search field looks through your playlists and all of Spotify. Inside a playlist, it looks through that playlist's songs.
+- The search field looks through your playlists and all of Spotify. **Songs**, **Artists** and **Albums** switch between what it found. Inside a playlist, it looks through that playlist's songs.
 - Click a playlist to open it, or its play button to play it. Click a song to play it and what follows. Escape goes back.
 - Point at a song and click the button at its end to add it to the queue.
 - **+** pins the playlist whose link you copied in Spotify to the top. This works without the login, but not for private playlists.
 
-Spotify doesn't tell what is in the playlists it makes itself, such as On Repeat. vein can only play those.
+Spotify doesn't tell what is in the playlists it makes itself, such as On Repeat. vein can only play those. **Most played this month** comes close to On Repeat: Spotify does tell which songs you played most in the last four weeks.
 
 The login is saved in `login.json` and the pins in `playlists.json`, both in `~/Library/Application Support/vein`. To sign out, quit vein and delete `login.json` and the `soloist` folder there. Never share them.
 
@@ -80,9 +89,9 @@ The queue shows the songs you added first, then what follows in the playlist. Cl
 | `main.blood` | the window and the main loop |
 | `panel.blood` | how the panel looks |
 | `state.blood` | what every event and click does |
-| `browse.blood` | logging in, and going through playlists, songs and search results |
+| `browse.blood` | logging in, and going through playlists, albums, artists and search results |
 | `library.blood` | the calls to Spotify's Web API and what they answer |
-| `playlists.blood` | playlist links and the saved pins |
+| `playlists.blood` | playlists, their links and the saved pins |
 | `player.blood` | the messages to and from Soloist |
 | `mac.blood`, `mac/vein.m` | the menu bar item, the connection to Soloist, the login page and downloads |
 | `mac/player.sh` | downloads, updates and runs Soloist |

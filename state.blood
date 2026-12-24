@@ -159,7 +159,7 @@ pub fn State.receive(mut s: State, move event: Event, mut cmds: ui.Cmds<Msg>) ne
             load_pin_covers(s)
             save(mut s)
         }
-        .NotFound => s.hint = "Spotify doesn't know that playlist"
+        .NotFound => s.hint = "Couldn't find that playlist. Is it private?"
     }
 }
 

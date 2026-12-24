@@ -1,0 +1,125 @@
+/// What vein asks of macOS, and the events it sends back. `mac/vein.m` does the work.
+namespace vein
+
+/// Everything vein asks for without waiting for an answer. What comes of it arrives as an `Event`.
+@derive(Eq, Show)
+pub enum Request {
+    /// The text beside the menu bar icon.
+    Title { text: str }
+    Refresh
+    PlayPause
+    NextTrack
+    PreviousTrack
+    Seek { seconds: f64 }
+    Shuffle { on: bool }
+    Repeat { on: bool }
+    Volume { percent: u64 }
+    Play { uri: str }
+    OpenSpotify
+    OpenSettings
+    LookUp { playlist: str }
+    LoadCover { url: str }
+}
+
+pub service Mac {
+    fn ask(request: Request)
+    /// The oldest event vein hasn't seen.
+    fn next() -> Option<Event>
+    /// The text on the clipboard, or empty when there is none or it is far too long for a link.
+    fn clipboard() -> str
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Event {
+    /// The menu bar item was clicked. `x` is its middle, `y` its bottom and `right` the screen's
+    /// right edge, in points from the bottom left of the main screen.
+    Click { x: f64, y: f64, right: f64 }
+    Quit
+    Appearance { dark: bool }
+
+    /// Spotify isn't running.
+    Closed
+    /// The person hasn't let vein control Spotify.
+    Denied
+    /// Spotify is running with nothing to play.
+    Stopped
+    Playing {
+        title: str, artist: str, album: str, cover: str
+        length: f64, position: f64
+        volume: u64, paused: bool, shuffle: bool, repeat: bool
+    }
+
+    Cover { url: str }
+    /// The playlist asked for with `look_up`.
+    Found { id: str, name: str, cover: str }
+    NotFound
+}
+
+pub const COVER_PX: u64 = 192
+priv const MAX_EVENT: u64 = 16384
+priv const MAX_LINK: u64 = 1024
+
+pub extern service MacSys {
+    /// Puts the item in the menu bar. Returns the descriptor that is readable while events wait.
+    fn start() -> i32 = "vein_start"
+    /// Copies the oldest event's JSON into `out`. Returns its length, or 0 once there are none.
+    fn next(mut out: [u8]) -> u64 = "vein_next"
+    fn clipboard(mut out: [u8]) -> u64 = "vein_clipboard"
+    fn set_title(title: [u8]) = "vein_set_title"
+    fn refresh() = "vein_refresh"
+    fn play_pause() = "vein_play_pause"
+    fn next_track() = "vein_next_track"
+    fn previous_track() = "vein_previous_track"
+    fn seek(seconds: f64) = "vein_seek"
+    fn set_shuffle(on: u32) = "vein_set_shuffle"
+    fn set_repeat(on: u32) = "vein_set_repeat"
+    fn set_volume(percent: u32) = "vein_set_volume"
+    fn play(uri: [u8]) = "vein_play"
+    fn open_spotify() = "vein_open_spotify"
+    fn open_settings() = "vein_open_settings"
+    fn look_up(playlist: [u8]) = "vein_look_up"
+    fn load_cover(url: [u8]) = "vein_load_cover"
+    /// Moves a loaded cover's `COVER_PX` square of RGBA8 into `out`. Returns 0 if there is none.
+    fn take_cover(url: [u8], mut out: [u8]) -> u64 = "vein_take_cover"
+}
+
+pub layer Mac.Live: Mac needs { MacSys } {
+    fn ask(request: Request) {
+        match request {
+            .Title { text } => MacSys.set_title(std.bytes.of_str(text))
+            .Refresh => MacSys.refresh()
+            .PlayPause => MacSys.play_pause()
+            .NextTrack => MacSys.next_track()
+            .PreviousTrack => MacSys.previous_track()
+            .Seek { seconds } => MacSys.seek(seconds)
+            .Shuffle { on } => MacSys.set_shuffle(if on { 1 } else { 0 })
+            .Repeat { on } => MacSys.set_repeat(if on { 1 } else { 0 })
+            .Volume { percent } => MacSys.set_volume(percent.to_u32())
+            .Play { uri } => MacSys.play(std.bytes.of_str(uri))
+            .OpenSpotify => MacSys.open_spotify()
+            .OpenSettings => MacSys.open_settings()
+            .LookUp { playlist } => MacSys.look_up(std.bytes.of_str(playlist))
+            .LoadCover { url } => MacSys.load_cover(std.bytes.of_str(url))
+        }
+    }
+
+    fn next() -> Option<Event> {
+        let bytes = Vec.filled<u8>(MAX_EVENT, 0)
+        let n = MacSys.next(mut bytes)
+        if n == 0 { return .None }
+        let event = try { .Some(std.json.decode<Event>(std.text.from_utf8_slice(bytes[0..n])?)?) } catch {
+            std.Malformed { .. } => .None
+            std.json.Bad { .. } => .None
+        }
+        // Only mac/vein.m writes these, so one that doesn't decode is a bug.
+        assert event.is_some()
+        event
+    }
+
+    fn clipboard() -> str {
+        let bytes = Vec.filled<u8>(MAX_LINK, 0)
+        let n = MacSys.clipboard(mut bytes)
+        std.text.from_utf8_slice(bytes[0..n]) ?? ""
+    }
+}

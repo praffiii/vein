@@ -14,7 +14,15 @@ pub enum Command {
     /// Repeats the playlist, not the song.
     Repeat { on: bool }
     Volume { percent: u64 }
+    /// Plays the song after the ones already added.
+    AddToQueue { uri: str }
+    /// Asks for what comes next, up to QUEUE songs.
+    ReadQueue
+    /// Goes on by `songs`.
+    Skip { songs: u64 }
 }
+
+priv const QUEUE: u64 = 50
 
 priv fn message(command: str, field: str) -> str { "{\"type\":\"command\",\"command\":\"$command\"$field}" }
 
@@ -30,6 +38,9 @@ pub fn Command.messages(c: Command) -> Vec<str> {
         .Shuffle { on } => [message("set_shuffle", ",\"enabled\":$on")]
         .Repeat { on } => [message("set_repeat_track", ",\"enabled\":false"), message("set_repeat_context", ",\"enabled\":$on")]
         .Volume { percent } => [message("set_volume", ",\"volume\":$percent")]
+        .AddToQueue { uri } => [message("add_to_queue", ",\"uri\":${std.json.encode(uri)}")]
+        .ReadQueue => [message("get_queue", ",\"limit\":$QUEUE")]
+        .Skip { songs } => Vec.filled<str>(songs, message("skip_next", ""))
     }
 }
 
@@ -44,7 +55,14 @@ pub enum Message {
     VolumeChanged { volume: u64 }
     OptionsChanged { options: Options }
     PositionSync { position: Position }
+    /// The answer to `ReadQueue`. After a change the player sends one by itself, with 10 songs at most.
+    QueueChanged { upcoming: Vec<Upcoming> }
+    Error { message: str }
 }
+
+/// `source` is `queue` for a song someone added, and `context` or `autoplay` for the others.
+@derive(std.Json)
+pub struct Upcoming { pub source: str, pub item: Item }
 
 @derive(Copy, std.Json)
 pub struct Position { pub position_ms: f64, pub speed: f64 }
@@ -61,7 +79,7 @@ pub struct Item { pub uri: str, pub decorations: Details }
 
 @derive(std.Json)
 pub struct Details {
-    pub identity: Identity
+    pub identity: Option<Identity>
     pub visual_identity: Option<Pictures>
     pub parent: Option<Named>
     pub creators: Vec<Named> = []
@@ -103,10 +121,15 @@ pub fn Item.artists(i: Item) -> str {
     names
 }
 
-/// The address of the 300 px cover, or empty when there is none.
-pub fn Item.cover(i: Item) -> str {
+pub fn Item.title(i: Item) -> str { if i.decorations.identity is .Some(it) { it.name.clone() } else { "" } }
+
+/// Seconds.
+pub fn Item.length(i: Item) -> f64 { if i.decorations.playback is .Some(p) { p.duration_ms / 1000.0 } else { 0.0 } }
+
+/// The address of the cover, or empty when there is none. `small` is 64 px wide, `default` 300.
+pub fn Item.cover(i: Item, size: str) -> str {
     if i.decorations.visual_identity is .Some(pictures) {
-        for p in pictures.cover { if p.size == "default" { return p.url.clone() } }
+        for p in pictures.cover { if p.size == size { return p.url.clone() } }
     }
     ""
 }

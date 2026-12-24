@@ -28,6 +28,13 @@ pub struct Track {
     pub paused: bool = true
 }
 
+/// What the panel shows. The small player comes first, the others open from it.
+@derive(Copy, Eq, Show)
+pub enum Page { Player, Library, Queue }
+
+/// A song that comes next. `added` tells the ones someone put in the queue from the playlist's own.
+pub struct Queued { pub song: Song, pub added: bool }
+
 /// A cover, whose image is none while it loads.
 pub struct Cover { pub url: str, pub image: ui.ImageId }
 
@@ -39,8 +46,10 @@ pub struct State {
     /// Where vein keeps its files.
     pub folder: str
     pub pins: Vec<Playlist> = []
-    /// Shown under the playlists, or instead of a notice's text, until the panel closes.
+    /// Shown for a moment in place of the artist, or of a notice's text.
     pub hint: str = ""
+    /// Clock time when `hint` came up.
+    pub hint_at: u64 = 0
 
     pub link: Link = .Starting
     pub track: Track = Track {}
@@ -56,6 +65,11 @@ pub struct State {
 
     pub covers: Vec<Cover> = []
     pub arrived: Vec<Arrived> = []
+
+    pub page: Page = .Player
+    pub queue: Vec<Queued> = []
+    /// Whether the next `QueueChanged` answers vein.
+    pub queue_asked: bool = false
 
     pub account: Account = Account {}
     pub browse: Browse = Browse {}
@@ -87,11 +101,17 @@ pub enum Msg {
     Remove { id: str }
     OpenList { id: str }
     PlaySong { uri: str }
+    /// Puts a song in the queue.
+    AddToQueue { uri: str }
+    /// Goes on to the song at `at` in the queue.
+    SkipTo { at: u64 }
+    Show { page: Page }
+    HideHint
     /// The search field holds this now.
     Type { text: str }
     Search
     More
-    /// Escape, and the button beside a playlist's name.
+    /// Escape, and the button at the top left.
     Back
     /// Shows the steps to log in.
     Connect
@@ -121,6 +141,9 @@ pub fn State.position(s: State) -> f64 {
     std.num.min(s.track.position + since * s.track.speed, s.track.length)
 }
 
+/// The page on screen. Without a song there is no player to go back to and nothing comes next.
+pub fn State.shown_page(s: State) -> Page { if s.link is .Playing { s.page } else if s.link is .Stopped { .Library } else { .Player } }
+
 /// The text beside the menu bar icon.
 pub fn State.menu_title(s: State) -> str {
     if !(s.link is .Playing) { return "" }
@@ -141,6 +164,7 @@ pub fn State.covers_in_use(s: State) -> Vec<str> {
     let out: Vec<str> = [s.track.cover.clone()]
     for p in s.shown_lists() { out.push(p.cover.clone()) }
     for song in s.shown_songs() { out.push(song.cover.clone()) }
+    for q in s.queue { out.push(q.song.cover.clone()) }
     out
 }
 
@@ -157,6 +181,19 @@ priv fn close(mut s: State) {
     s.closed_at = s.now
     s.seeking = .None
     s.hint = ""
+    // The steps to log in send the person to other windows and back.
+    if !s.browse.connecting { s.page = .Player }
+}
+
+priv fn read_queue(mut s: State) needs { Mac } {
+    s.queue_asked = true
+    Mac.ask(.Tell { command: .ReadQueue })
+}
+
+/// Shows `page`. The queue is read again each time.
+priv fn show(mut s: State, page: Page) needs { Mac } {
+    s.page = page
+    if page is .Queue { read_queue(mut s) }
 }
 
 /// Saves the pins, telling the person if that failed.
@@ -173,6 +210,7 @@ priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs }
             s.anchor_y = y
             s.screen_right = right
             s.open = true
+            s.hint_at = s.now
             s.refresh_library()
         }
         .Appearance { dark } => s.dark = dark
@@ -215,9 +253,9 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
                 let d = i.decorations
                 s.link = .Playing
                 s.track = Track {
-                    uri: i.uri.clone(), title: d.identity.name.clone(), artist: i.artists(), cover: i.cover()
+                    uri: i.uri.clone(), title: i.title(), artist: i.artists(), cover: i.cover("default")
                     album: if d.parent is .Some(p) { p.entity.decorations.identity.name.clone() } else { "" }
-                    length: if d.playback is .Some(p) { p.duration_ms / 1000.0 } else { 0.0 }
+                    length: i.length()
                     paused: status != "playing" && status != "buffering"
                 }
                 if position is .Some(p) { moved(mut s, p) }
@@ -236,6 +274,19 @@ priv fn State.hear(mut s: State, message: Message) needs { Mac } {
             s.repeat = options.repeat != "off"
         }
         .PositionSync { position } => moved(mut s, position)
+        .QueueChanged { upcoming } => {
+            // One vein didn't ask for can be cut short, so while the queue is on screen vein asks for all of it.
+            if s.page is .Queue && !s.queue_asked { read_queue(mut s); return }
+            s.queue_asked = false
+            s.queue = []
+            for u in upcoming {
+                let i = u.item
+                let song = Song { uri: i.uri.clone(), title: i.title(), artist: i.artists(), cover: i.cover("small"), length: i.length(), key: "" }
+                if s.page is .Queue { load_cover(mut s, song.cover, ROW_COVER_PX) }
+                s.queue.push(Queued { song, added: u.source == "queue" })
+            }
+        }
+        .Error { .. } => s.hint = "Spotify's player couldn't do that"
     }
 }
 
@@ -272,6 +323,12 @@ priv fn seek(mut s: State, to: f64) needs { Mac } {
 
 pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     s.now = std.sys.Clock.now()
+    let hint = s.hint.clone()
+    handle(mut s, msg)
+    if s.hint != hint { s.hint_at = s.now }
+}
+
+priv fn handle(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Random } {
     match msg {
         .Wake => receive_all(mut s)
         .Tick => {}
@@ -335,7 +392,19 @@ pub fn State.update(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Clo
             s.browse.stuck = false
             s.fill()
         }
-        .Back => if s.back() { s.fill() } else { close(mut s) }
+        .AddToQueue { uri } => {
+            Mac.ask(.Tell { command: .AddToQueue { uri: uri.clone() } })
+            s.hint = "Added to the queue"
+        }
+        .SkipTo { at } => Mac.ask(.Tell { command: .Skip { songs: at + 1 } })
+        .Show { page } => show(mut s, page)
+        .HideHint => s.hint = ""
+        .Back => {
+            let page = s.shown_page()
+            if page is .Library && s.back() { s.fill() }
+            else if page is .Player || !(s.link is .Playing) { close(mut s) }
+            else { s.page = .Player }
+        }
         .Connect => s.browse.connecting = true
         .LogIn => {
             let client = Mac.clipboard().trim().clone()

@@ -1,29 +1,27 @@
 /// How the panel looks, and the size it needs for what it shows.
 namespace vein
 
-priv const WIDTH: f32 = 344.0
-pub const RADIUS: f32 = 30.0
-priv const PAD: f32 = 16.0
-priv const GAP: f32 = 12.0
-priv const COVER: f32 = 88.0
-priv const SEEK: f32 = 36.0
-priv const CONTROLS: f32 = 58.0
-priv const VOLUME: f32 = 24.0
-priv const NOTICE: f32 = 132.0
-priv const LIST_HEAD: f32 = 41.0
-priv const ROW: f32 = 46.0
-priv const HINT: f32 = 26.0
-/// More rows than this scroll. The whole library always takes this much room, so that the panel
-/// keeps its size while the person looks around.
-priv const MAX_ROWS: u64 = 5
-priv const SEARCH: f32 = 44.0
-/// Room for the names beside the cover, and for a playlist's name beside its own.
-priv const NAMES: f32 = 210.0
-priv const ROW_NAME: f32 = 184.0
-priv const LIST_NAME: f32 = 206.0
-priv const INNER: f32 = 312.0
-priv const THUMB_W: f32 = 20.0
-priv const THUMB_H: f32 = 14.0
+priv const WIDTH: f32 = 300.0
+pub const RADIUS: f32 = 24.0
+priv const PAD: f32 = 14.0
+priv const INNER: f32 = 272.0
+priv const COVER: f32 = 56.0
+priv const SEEK: f32 = 16.0
+priv const CONTROLS: f32 = 40.0
+priv const BOTTOM: f32 = 28.0
+priv const GAP: f32 = 8.0
+priv const NOTICE: f32 = 140.0
+/// The search field, or a page's title.
+priv const HEAD: f32 = 36.0
+priv const ROW: f32 = 36.0
+/// More rows than this scroll. A page always takes this much room, so that the panel keeps its size
+/// while the person looks around.
+priv const ROWS_SHOWN: f32 = 6.0
+/// The song at the bottom of the other pages.
+priv const MINI: f32 = 48.0
+priv const ICON: f32 = 28.0
+priv const TIME: f32 = 34.0
+priv const THUMB: f32 = 14.0
 
 struct Palette { ink: ui.Color, dim: ui.Color, track: ui.Color, fill: ui.Color, press: ui.Color, accent: ui.Color }
 
@@ -44,29 +42,17 @@ priv fn ink(dark: bool, alpha: f64) -> ui.Color {
     if dark { ui.Color.from_rgb(0xffffff, std.f64.pow(alpha, 2.2).to_f32()) } else { ui.Color.from_rgb(0x101820, alpha.to_f32()) }
 }
 
-/// The line under the playlists, or empty when there is nothing to say.
-priv fn hint_text(s: State) -> str {
-    if !s.hint.is_empty() { return s.hint.clone() }
-    if s.logged_in() { s.status() } else if s.pins.is_empty() { NOT_A_LINK.clone() } else { "" }
+/// Without the login there are only the pins and a button below them.
+priv fn rows_height(s: State) -> f32 {
+    if s.page is .Queue || s.logged_in() { ROWS_SHOWN * ROW } else { std.num.min(std.num.max(s.pins.len(), 1).to_f32(), ROWS_SHOWN - 1.0) * ROW + ROW + 4.0 }
 }
 
-priv fn has_playlists(s: State) -> bool { s.link is .Playing || s.link is .Stopped }
-
-priv fn list_height(s: State) -> f32 {
-    if s.logged_in() { MAX_ROWS.to_f32() * ROW } else { std.num.min(s.pins.len(), MAX_ROWS).to_f32() * ROW }
+priv fn page_height(s: State) -> f32 {
+    if s.shown_page() is .Player { return if s.link is .Playing { COVER + SEEK + CONTROLS + BOTTOM + GAP * 3.0 } else { NOTICE } }
+    HEAD + if s.browse.connecting && s.page is .Library { NOTICE } else { rows_height(s) } + MINI
 }
 
-priv fn library_height(s: State) -> f32 {
-    if s.browse.connecting { return NOTICE + GAP }
-    let hint = if s.logged_in() || !hint_text(s).is_empty() { HINT } else { 0.0 }
-    LIST_HEAD + list_height(s) + hint + if s.logged_in() { SEARCH } else { ROW }
-}
-
-pub fn panel_size(s: State) -> ui.app.Size {
-    let top = if s.link is .Playing { COVER + SEEK + CONTROLS + VOLUME + GAP * 3.0 } else { NOTICE }
-    let library = if has_playlists(s) { GAP + library_height(s) } else { 0.0 }
-    ui.app.Size { w: WIDTH, h: PAD * 2.0 + top + library }
-}
+pub fn panel_size(s: State) -> ui.app.Size { ui.app.Size { w: WIDTH, h: PAD * 2.0 + page_height(s) } }
 
 /// Centered under the menu bar item, but never off the screen's right edge.
 pub fn panel_origin(s: State) -> ui.app.Point {
@@ -78,16 +64,24 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let c = palette(s.dark)
     v.key(.Escape, ui.Mods {}, .Back)
     let root = v.style(ui.Style { pad: ui.Insets.all(PAD), color: .Some(c.ink) })
-    v.col("panel", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
-        match s.link {
-            .Playing => player(s, c, mut v)
-            .Stopped => notice(s, c, mut v, "Nothing is playing", "Pick a playlist to start.", [])
-            .Starting => notice(s, c, mut v, "Starting the player", "The first time, vein downloads it from Spotify. That's 11 MB.", [])
-            .NoKey => notice(s, c, mut v, "Get your Spotify key", "Generate a Soloist API key on Spotify's page and copy it. It needs Premium.", [("Open the page", .GetKey), ("Paste key", .UseKey)])
-            .Unpaired => notice(s, c, mut v, "Connect your account", "In Spotify, on this Mac or your phone, open the list of devices and pick vein.", [("Open Spotify", .OpenSpotify), ("Paste another key", .UseKey)])
-            .Failed => notice(s, c, mut v, "The player stopped", "Check your internet connection, then start it again.", [("Start again", .StartPlayer)])
+    v.col("panel", ui.Box { h: .Fill, style: root }) { mut v =>
+        match s.shown_page() {
+            .Library => {
+                library(s, c, mut v)
+                mini(s, c, mut v)
+            }
+            .Queue => {
+                queue(s, c, mut v)
+                mini(s, c, mut v)
+            }
+            .Player => match s.link {
+                .Playing | .Stopped => player(s, c, mut v)
+                .Starting => notice(s, c, mut v, "Starting the player", "The first time, vein downloads it from Spotify. That's 11 MB.", [])
+                .NoKey => notice(s, c, mut v, "Get your Spotify key", "Generate a Soloist API key on Spotify's page and copy it. It needs Premium.", [("Open the page", .GetKey), ("Paste key", .UseKey)])
+                .Unpaired => notice(s, c, mut v, "Connect your account", "In Spotify, on this Mac or your phone, open the list of devices and pick vein.", [("Open Spotify", .OpenSpotify), ("Paste another key", .UseKey)])
+                .Failed => notice(s, c, mut v, "The player stopped", "Check your internet connection, then start it again.", [("Start again", .StartPlayer)])
+            }
         }
-        if has_playlists(s) { library(s, c, mut v) }
     }
 }
 
@@ -148,16 +142,16 @@ priv fn picture(mut v: ui.View<Msg>, image: ui.ImageId, size: f32, radius: f32, 
 /// A slider over 0 to 1, `width` points wide. `done` is false while the pointer still drags it.
 priv fn slider(mut v: ui.View<Msg>, key: str, label: str, value: str, at: f32, width: f32, c: Palette, send: |f32, bool| -> Msg) {
     let ratio = ui.clamp01(at)
-    let left = (width - THUMB_W) * ratio
+    let left = (width - THUMB) * ratio
     let forward = send(ui.clamp01(ratio + 0.05), true)
     let back = send(ui.clamp01(ratio - 0.05), true)
-    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: THUMB_H } }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: THUMB } }) { mut v =>
         let owner = v.scope_id().child("action")
         let action = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()) })
         v.button_box("action", label, .Fill, .Fill, action, forward.clone())
         v.describe(0, value)
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
-            let to = ui.clamp01((ev.x - ev.rect.x - THUMB_W / 2.0) / (width - THUMB_W))
+            let to = ui.clamp01((ev.x - ev.rect.x - THUMB / 2.0) / (width - THUMB))
             .Some(send(to, ev.kind is .End || ev.kind is .Cancel))
         })
         v.on_key(.Left, ui.Mods {}, back)
@@ -166,9 +160,9 @@ priv fn slider(mut v: ui.View<Msg>, key: str, label: str, value: str, at: f32, w
             v.decorative()
             v.row("middle", ui.Box { h: .Fill, align: .Center }) { mut v =>
                 let track = v.style(ui.Style { corners: .Capsule, bg: .Some(c.track), clip_children: true })
-                v.row("track", ui.Box { h: .Fixed { pt: 5.0 }, style: track }) { mut v =>
+                v.row("track", ui.Box { h: .Fixed { pt: 4.0 }, style: track }) { mut v =>
                     let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(c.ink) })
-                    v.rect("fill", ui.Box { w: .Fixed { pt: left + THUMB_W / 2.0 }, h: .Fill, style: fill })
+                    v.rect("fill", ui.Box { w: .Fixed { pt: left + THUMB / 2.0 }, h: .Fill, style: fill })
                 }
             }
             v.row("thumb_at", ui.Box { h: .Fill, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -176,7 +170,7 @@ priv fn slider(mut v: ui.View<Msg>, key: str, label: str, value: str, at: f32, w
                     corners: .Capsule, bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), focus_for: owner
                     shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: 0.4
                 })
-                v.rect("thumb", ui.Box { w: .Fixed { pt: THUMB_W }, h: .Fixed { pt: THUMB_H }, style: thumb })
+                v.rect("thumb", ui.Box { w: .Fixed { pt: THUMB }, h: .Fixed { pt: THUMB }, style: thumb })
             }
         }
     }
@@ -189,122 +183,174 @@ pub fn clock(seconds: f64) -> str {
     if rest < 10 { "${s / 60}:0$rest" } else { "${s / 60}:$rest" }
 }
 
+/// The song's title, and its artist or a hint below it.
+priv fn names(s: State, c: Palette, mut v: ui.View<Msg>, width: f32, pt: f32) {
+    v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+        line(mut v, "title", if s.link is .Playing { s.track.title } else { "Nothing is playing" }, width, pt, ui.FACE_SEMIBOLD, c.ink)
+        let below = if s.hint.is_empty() { s.track.artist } else { s.hint }
+        if s.link is .Playing || !s.hint.is_empty() { line(mut v, "below", below, width, 13.0, ui.FACE_REGULAR, c.dim) }
+    }
+}
+
+priv fn play_button(s: State, c: Palette, mut v: ui.View<Msg>, size: f32, pt: f32, rest: ui.Color) {
+    icon_button(mut v, "play", if s.track.paused { "Play" } else { "Pause" }, if s.track.paused { "play.fill" } else { "pause.fill" }, size, pt, c.ink, rest, c, .PlayPause)
+}
+
 priv fn player(s: State, c: Palette, mut v: ui.View<Msg>) {
     let clear = ui.Color.clear()
-    v.row("song", ui.Box { h: .Fixed { pt: COVER }, gap: 14.0, align: .Center }) { mut v =>
-        picture(mut v, s.cover(s.track.cover), COVER, 16.0, c)
-        v.col("names", ui.Box { gap: 3.0 }) { mut v =>
-            line(mut v, "title", s.track.title, NAMES, 18.0, ui.FACE_SEMIBOLD, c.ink)
-            line(mut v, "artist", s.track.artist, NAMES, 14.0, ui.FACE_REGULAR, c.ink)
-            line(mut v, "album", s.track.album, NAMES, 13.0, ui.FACE_REGULAR, c.dim)
+    v.col("player", ui.Box { gap: GAP }) { mut v =>
+        v.row("song", ui.Box { h: .Fixed { pt: COVER }, gap: 11.0, align: .Center }) { mut v =>
+            picture(mut v, s.cover(s.track.cover), COVER, 12.0, c)
+            names(s, c, mut v, INNER - COVER - 11.0, 15.0)
+        }
+        let now = clock(s.position())
+        let length = clock(s.track.length)
+        let at = if s.track.length > 0.0 { (s.position() / s.track.length).to_f32() } else { 0.0 }
+        v.row("seek", ui.Box { h: .Fixed { pt: SEEK }, align: .Center, justify: .SpaceBetween }) { mut v =>
+            time(mut v, "now", now, .Left, c)
+            slider(mut v, "position", "Position in song", "$now of $length", at, INNER - TIME * 2.0, c, |to: f32, done: bool| -> Msg { .Seek { to: to.to_f64(), done } })
+            time(mut v, "length", length, .Right, c)
+        }
+        v.row("controls", ui.Box { h: .Fixed { pt: CONTROLS }, align: .Center, justify: .SpaceBetween }) { mut v =>
+            icon_button(mut v, "shuffle", if s.shuffle { "Turn shuffle off" } else { "Turn shuffle on" }, "shuffle", 34.0, 14.0, if s.shuffle { c.accent } else { c.dim }, clear, c, .Shuffle)
+            icon_button(mut v, "previous", "Previous song", "backward.fill", 34.0, 16.0, c.ink, clear, c, .Previous)
+            play_button(s, c, mut v, CONTROLS, 18.0, c.fill)
+            icon_button(mut v, "next", "Next song", "forward.fill", 34.0, 16.0, c.ink, clear, c, .Next)
+            icon_button(mut v, "repeat", if s.repeat { "Turn repeat off" } else { "Turn repeat on" }, "repeat", 34.0, 14.0, if s.repeat { c.accent } else { c.dim }, clear, c, .Repeat)
+        }
+        v.row("bottom", ui.Box { h: .Fixed { pt: BOTTOM }, gap: GAP, align: .Center }) { mut v =>
+            v.system_symbol("speaker", "speaker.wave.2.fill", 18.0, 12.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.ink })
+            v.decorative()
+            slider(mut v, "level", "Volume", "${s.volume}%", s.volume.to_f32() / 100.0, INNER - 18.0 - ICON * 2.0 - GAP * 3.0, c, |to: f32, _done: bool| -> Msg { .Volume { to: std.f32.round(to * 100.0).to_u64() } })
+            icon_button(mut v, "queue", "Queue", "text.line.first.and.arrowtriangle.forward", ICON, 13.0, c.ink, c.fill, c, .Show { page: .Queue })
+            icon_button(mut v, "library", "Playlists and search", "music.note.list", ICON, 13.0, c.ink, c.fill, c, .Show { page: .Library })
         }
     }
-    let now = clock(s.position())
-    let length = clock(s.track.length)
-    let at = if s.track.length > 0.0 { (s.position() / s.track.length).to_f32() } else { 0.0 }
-    v.col("seek", ui.Box { h: .Fixed { pt: SEEK }, gap: 6.0 }) { mut v =>
-        slider(mut v, "position", "Position in song", "$now of $length", at, INNER, c, |to: f32, done: bool| -> Msg { .Seek { to: to.to_f64(), done } })
-        v.row("times", ui.Box { justify: .SpaceBetween }) { mut v =>
-            let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.dim) })
-            v.text("now", now, st)
-            v.text("length", length, st)
+}
+
+priv fn time(mut v: ui.View<Msg>, key: str, text: str, side: ui.TextAlign, c: Palette) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, side), color: .Some(c.dim) })
+    v.text_box(key, text, .Fixed { pt: TIME }, .Hug, st)
+}
+
+/// The song at the bottom of the other pages. A click on it goes back to the player.
+priv fn mini(s: State, c: Palette, mut v: ui.View<Msg>) {
+    let playing = s.link is .Playing
+    let rule = v.style(ui.Style { bg: .Some(c.track) })
+    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+    v.row("mini", ui.Box { h: .Fixed { pt: MINI - 1.0 }, align: .End }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+            v.stack("song", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if playing { row_button(mut v, "Show the player", c, .Show { page: .Player }) }
+                v.row("look", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                    v.decorative()
+                    picture(mut v, if playing { s.cover(s.track.cover) } else { ui.ImageId.none() }, 32.0, 8.0, c)
+                    names(s, c, mut v, INNER - 32.0 - 13.0 - 64.0, 13.0)
+                }
+            }
+            if playing {
+                play_button(s, c, mut v, 32.0, 15.0, ui.Color.clear())
+                icon_button(mut v, "next", "Next song", "forward.fill", 32.0, 14.0, c.ink, ui.Color.clear(), c, .Next)
+            }
         }
-    }
-    v.row("controls", ui.Box { h: .Fixed { pt: CONTROLS }, align: .Center, justify: .SpaceBetween }) { mut v =>
-        icon_button(mut v, "shuffle", if s.shuffle { "Turn shuffle off" } else { "Turn shuffle on" }, "shuffle", 44.0, 16.0, if s.shuffle { c.accent } else { c.dim }, clear, c, .Shuffle)
-        icon_button(mut v, "previous", "Previous song", "backward.fill", 44.0, 19.0, c.ink, clear, c, .Previous)
-        icon_button(mut v, "play", if s.track.paused { "Play" } else { "Pause" }, if s.track.paused { "play.fill" } else { "pause.fill" }, CONTROLS, 24.0, c.ink, c.fill, c, .PlayPause)
-        icon_button(mut v, "next", "Next song", "forward.fill", 44.0, 19.0, c.ink, clear, c, .Next)
-        icon_button(mut v, "repeat", if s.repeat { "Turn repeat off" } else { "Turn repeat on" }, "repeat", 44.0, 16.0, if s.repeat { c.accent } else { c.dim }, clear, c, .Repeat)
-    }
-    v.row("volume", ui.Box { h: .Fixed { pt: VOLUME }, gap: GAP, align: .Center }) { mut v =>
-        v.system_symbol("speaker", "speaker.wave.2.fill", 20.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.ink })
-        v.decorative()
-        slider(mut v, "level", "Volume", "${s.volume}%", s.volume.to_f32() / 100.0, INNER - 20.0 - GAP, c, |to: f32, _done: bool| -> Msg { .Volume { to: std.f32.round(to * 100.0).to_u64() } })
     }
 }
 
 priv fn notice(s: State, c: Palette, mut v: ui.View<Msg>, title: str, body: str, actions: Vec<(str, Msg)>) {
     v.col("notice", ui.Box { h: .Fixed { pt: NOTICE }, gap: 6.0 }) { mut v =>
-        line(mut v, "title", title, INNER, 18.0, ui.FACE_SEMIBOLD, c.ink)
-        let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(c.dim) })
-        v.text("body", if s.hint.is_empty() || (has_playlists(s) && !s.browse.connecting) { body } else { s.hint }, st)
+        if !title.is_empty() { line(mut v, "title", title, INNER, 16.0, ui.FACE_SEMIBOLD, c.ink) }
+        let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(c.dim) })
+        v.text("body", if s.hint.is_empty() { body } else { s.hint }, st)
         v.space()
         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
             for (label, msg) in actions { text_button(mut v, label, label, c, c.fill, msg.clone()) }
         }
+        v.spacer("below", .Fill, .Fixed { pt: 2.0 })
     }
 }
 
 priv fn library(s: State, c: Palette, mut v: ui.View<Msg>) {
-    v.col("library", ui.Box {}) { mut v =>
-        let rule = v.style(ui.Style { bg: .Some(c.track) })
-        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
-        if s.browse.connecting { connect(s, c, mut v); return }
-        v.row("head", ui.Box { h: .Fixed { pt: LIST_HEAD - 1.0 }, align: .End }) { mut v =>
-            v.row("line", ui.Box { h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center }) { mut v => head(s, c, mut v) }
-        }
-        if s.logged_in() { search_field(s, c, mut v) }
-        // A key of its own, so that each list starts at its top.
-        v.scroll("rows ${s.browse.opened}", ui.Box { h: .Fixed { pt: list_height(s) } }) { mut v =>
-            let lists = s.shown_lists()
-            for i in 0..lists.len() { list_row(s, i, lists[i], c, mut v) }
-            let songs = s.shown_songs()
-            for i in 0..songs.len() { song_row(s, i, songs[i], c, mut v) }
-            if s.has_more() {
-                v.row("more", ui.Box { h: .Fixed { pt: ROW }, align: .Center, justify: .Center }) { mut v =>
-                    text_button(mut v, "action", "Show more", c, ui.Color.clear(), .More)
-                }
-            }
-        }
+    v.row("head", ui.Box { h: .Fixed { pt: HEAD }, gap: 6.0 }) { mut v => head(s, c, mut v) }
+    if s.browse.connecting { connect(s, c, mut v); return }
+    // A key of its own, so that each list starts at its top.
+    v.scroll("rows ${s.browse.opened}", ui.Box { h: .Fixed { pt: rows_height(s) } }) { mut v =>
+        let lists = s.shown_lists()
+        for i in 0..lists.len() { list_row(s, i, lists[i], c, mut v) }
+        let songs = s.shown_songs()
+        for i in 0..songs.len() { song_row(s, i, songs[i], .PlaySong { uri: songs[i].uri.clone() }, c, mut v) }
+        if s.has_more() { button_row(mut v, "Show more", ui.Color.clear(), .More, c) }
         if !s.logged_in() {
-            v.row("connect", ui.Box { h: .Fixed { pt: ROW }, align: .Center }) { mut v =>
-                text_button(mut v, "action", "Show all my playlists", c, c.fill, .Connect)
-            }
+            if s.pins.is_empty() { note(mut v, "pins", "Copy a playlist link in Spotify, then press +", c) }
+            button_row(mut v, "Show all my playlists", c.fill, .Connect, c)
         }
-        let hint = hint_text(s)
-        if !hint.is_empty() {
-            v.row("hint", ui.Box { h: .Fixed { pt: HINT }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                line(mut v, "text", hint, INNER - 12.0, 13.0, ui.FACE_REGULAR, c.dim)
-            }
-        }
+        let status = s.status()
+        if !status.is_empty() { note(mut v, "status", status, c) }
+    }
+}
+
+priv fn button_row(mut v: ui.View<Msg>, label: str, rest: ui.Color, move msg: Msg, c: Palette) {
+    v.row(label, ui.Box { h: .Fixed { pt: ROW + 4.0 }, align: .Center, justify: .Center }) { mut v => text_button(mut v, "action", label, c, rest, move msg) }
+}
+
+/// A quiet line among the rows.
+priv fn note(mut v: ui.View<Msg>, key: str, text: str, c: Palette) {
+    v.row(key, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+        line(mut v, "text", text, INNER - 10.0, 12.0, ui.FACE_REGULAR, c.dim)
     }
 }
 
 priv fn connect(s: State, c: Palette, mut v: ui.View<Msg>) {
-    v.spacer("above", .Fill, .Fixed { pt: GAP })
     if s.account.login.is_none() {
-        notice(s, c, mut v, "Show all your playlists", "On Spotify's page, create an app with Web API and the redirect URI ${REDIRECT}. Then copy its Client ID.", [("Open the page", .GetKey), ("Log in with it", .LogIn)])
+        notice(s, c, mut v, "", "On Spotify's page, create an app with Web API and the redirect URI ${REDIRECT}. Then copy its Client ID.", [("Open the page", .GetKey), ("Log in with it", .LogIn)])
     } else {
-        notice(s, c, mut v, "Log in to Spotify", "vein needs your permission again to show your playlists.", [("Log in", .LogInAgain)])
+        notice(s, c, mut v, "", "vein needs your permission again to show your playlists.", [("Log in", .LogInAgain)])
     }
 }
 
-/// The line above the rows: where the person is.
+/// The way back, then where the person is: a search field for this place, or a title.
 priv fn head(s: State, c: Palette, mut v: ui.View<Msg>) {
     let opened = s.browse.opened
-    if !opened.is_empty() {
-        icon_button(mut v, "back", "Back to all playlists", "chevron.left", 34.0, 14.0, c.ink, ui.Color.clear(), c, .Back)
-        line(mut v, "title", s.playlist(opened).name, LIST_NAME, 14.0, ui.FACE_SEMIBOLD, c.ink)
-        v.space()
-        icon_button(mut v, "play", "Play this playlist", "play.fill", 34.0, 14.0, c.ink, c.fill, c, .PlayList { id: opened.clone() })
-        return
+    back(c, mut v)
+    if s.browse.connecting { page_title(mut v, "Show all your playlists", c); return }
+    if s.logged_in() {
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(if s.browse.query.is_empty() { c.dim } else { c.ink })
+            corners: .Capsule, bg: .Some(c.fill), pad: ui.Insets.xy(12.0, 6.0)
+        })
+        let label = if opened.is_empty() { "Search songs and playlists" } else { "Search in ${s.playlist(opened).name}" }
+        // A key of its own, so that a new list starts with a new field.
+        v.field("field $opened", label, s.browse.query, ui.FieldSpec { h: .Fixed { pt: ICON }, style: st }, |move text: str| -> Msg { .Type { text } })
+    } else {
+        page_title(mut v, "Playlists", c)
     }
-    v.spacer("inset", .Fixed { pt: 4.0 }, .Fill)
-    line(mut v, "title", "Spotify playlists", INNER, 14.0, ui.FACE_SEMIBOLD, c.ink)
-    v.space()
-    text_button(mut v, "add", "Add playlist", c, ui.Color.clear(), .Add)
+    if opened.is_empty() {
+        icon_button(mut v, "add", "Add a copied playlist link", "plus", ICON, 14.0, c.ink, ui.Color.clear(), c, .Add)
+    } else {
+        icon_button(mut v, "play", "Play this playlist", "play.fill", ICON, 12.0, c.ink, c.fill, c, .PlayList { id: opened.clone() })
+    }
 }
 
-priv fn search_field(s: State, c: Palette, mut v: ui.View<Msg>) {
-    v.row("search", ui.Box { h: .Fixed { pt: SEARCH }, align: .Center }) { mut v =>
-        let st = v.style(ui.Style {
-            font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(if s.browse.query.is_empty() { c.dim } else { c.ink })
-            corners: .Capsule, bg: .Some(c.fill), pad: ui.Insets.xy(14.0, 7.0)
-        })
-        let label = if s.browse.opened.is_empty() { "Search songs and playlists" } else { "Search in this playlist" }
-        // A key of its own, so that a new list starts with a new field.
-        v.field("field ${s.browse.opened}", label, s.browse.query, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: st }, |move text: str| -> Msg { .Type { text } })
+priv fn back(c: Palette, mut v: ui.View<Msg>) { icon_button(mut v, "back", "Back", "chevron.left", ICON, 13.0, c.ink, ui.Color.clear(), c, .Back) }
+
+priv fn page_title(mut v: ui.View<Msg>, text: str, c: Palette) {
+    v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: ICON }, align: .Center }) { mut v => line(mut v, "text", text, INNER - ICON * 2.0 - 12.0, 14.0, ui.FACE_SEMIBOLD, c.ink) }
+}
+
+/// What comes next: the songs someone added, then those of the playlist.
+priv fn queue(s: State, c: Palette, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { h: .Fixed { pt: HEAD }, gap: 6.0 }) { mut v =>
+        back(c, mut v)
+        page_title(mut v, "Queue", c)
+    }
+    v.scroll("queue", ui.Box { h: .Fixed { pt: ROWS_SHOWN * ROW } }) { mut v =>
+        let from = s.playlist(s.source.split(":")[s.source.split(":").len() - 1]).name
+        for i in 0..s.queue.len() {
+            let q = s.queue[i]
+            if i == 0 && q.added { note(mut v, "added", "Added by you", c) }
+            if !q.added && (i == 0 || s.queue[i - 1].added) { note(mut v, "next", if from.is_empty() { "Next" } else { "Next from $from" }, c) }
+            song_row(s, i, q.song, .SkipTo { at: i }, c, mut v)
+        }
+        if s.queue.is_empty() { note(mut v, "empty", "Nothing comes next", c) }
     }
 }
 
@@ -316,31 +362,41 @@ priv fn list_row(s: State, i: u64, list: Playlist, c: Palette, mut v: ui.View<Ms
     v.stack_at("list", i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
         let (label, msg): (str, Msg) = if s.logged_in() { ("Open ${list.name}", .OpenList { id: list.id.clone() }) } else { ("Play ${list.name}", .PlayList { id: list.id.clone() }) }
         row_button(mut v, label, c, move msg)
-        v.row("look", ui.Box { h: .Fill, gap: 11.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("look", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
             v.decorative()
-            picture(mut v, s.cover(list.cover), 34.0, 9.0, c, if list.id == LIKED { "heart.fill" } else { "music.note" })
-            line(mut v, "name", list.name, ROW_NAME, 14.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
+            picture(mut v, s.cover(list.cover), 26.0, 7.0, c, if list.id == LIKED { "heart.fill" } else { "music.note" })
+            line(mut v, "name", list.name, INNER - 45.0 - if hovered { ICON * 2.0 } else { 0.0 }, 13.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
         }
-        v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            if pinned { icon_button(mut v, "remove", "Remove ${list.name}", "xmark", 34.0, 12.0, end, ui.Color.clear(), c, .Remove { id: list.id.clone() }) }
-            if s.logged_in() && list.id != LIKED { icon_button(mut v, "start", "Play ${list.name}", "play.fill", 34.0, 13.0, end, ui.Color.clear(), c, .PlayList { id: list.id.clone() }) }
+        v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+            if pinned { icon_button(mut v, "remove", "Remove ${list.name}", "xmark", ICON, 11.0, end, ui.Color.clear(), c, .Remove { id: list.id.clone() }) }
+            if s.logged_in() && list.id != LIKED { icon_button(mut v, "start", "Play ${list.name}", "play.fill", ICON, 12.0, end, ui.Color.clear(), c, .PlayList { id: list.id.clone() }) }
         }
     }
 }
 
-priv fn song_row(s: State, i: u64, song: Song, c: Palette, mut v: ui.View<Msg>) {
+/// A song on one line. `msg` plays it. The button to put it in the queue takes the place of its length.
+priv fn song_row(s: State, i: u64, song: Song, move msg: Msg, c: Palette, mut v: ui.View<Msg>) {
     let playing = s.track.uri == song.uri
+    let hovered = v.hover_within(v.id_at("song", i))
+    let can_add = s.link is .Playing
     v.stack_at("song", i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
-        row_button(mut v, "Play ${song.title} by ${song.artist}", c, .PlaySong { uri: song.uri.clone() })
-        v.row("look", ui.Box { h: .Fill, gap: 11.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        row_button(mut v, "Play ${song.title} by ${song.artist}", c, move msg)
+        v.row("look", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
             v.decorative()
-            picture(mut v, s.cover(song.cover), 34.0, 6.0, c)
-            v.col("names", ui.Box { gap: 1.0 }) { mut v =>
-                line(mut v, "title", song.title, ROW_NAME, 14.0, if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if playing { c.accent } else { c.ink })
-                line(mut v, "artist", song.artist, ROW_NAME, 12.0, ui.FACE_REGULAR, c.dim)
+            picture(mut v, s.cover(song.cover), 26.0, 6.0, c)
+            v.row("names", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                let face = if playing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                let room = INNER - 54.0 - TIME
+                line(mut v, "title", song.title, room, 13.0, face, if playing { c.accent } else { c.ink })
+                let left = room - 6.0 - v.measure_text(song.title, ui.Font.sized(13.0, face))
+                if left > 30.0 { line(mut v, "artist", song.artist, left, 13.0, ui.FACE_REGULAR, c.dim) }
             }
-            let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.dim) })
-            v.text("length", clock(song.length), st)
+            if !(hovered && can_add) { time(mut v, "length", clock(song.length), .Right, c) }
+        }
+        if can_add {
+            v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+                icon_button(mut v, "add", "Add ${song.title} to the queue", "text.badge.plus", ICON, 14.0, if hovered { c.ink } else { ui.Color.clear() }, ui.Color.clear(), c, .AddToQueue { uri: song.uri.clone() })
+            }
         }
     }
 }
@@ -348,7 +404,7 @@ priv fn song_row(s: State, i: u64, song: Song, c: Palette, mut v: ui.View<Msg>) 
 /// What a click on a whole row does.
 priv fn row_button(mut v: ui.View<Msg>, label: str, c: Palette, move msg: Msg) {
     let st = v.style(ui.Style {
-        font: ui.Font.sized(0.0, 0), radius: 14.0
+        font: ui.Font.sized(0.0, 0), radius: 11.0
         bg: .Some(ui.Color.clear()), hover_bg: .Some(c.fill), pressed_bg: .Some(c.press)
     })
     v.button_box("action", label, .Fill, .Fill, st, move msg)

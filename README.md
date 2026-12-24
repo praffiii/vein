@@ -2,7 +2,7 @@
 
 A Spotify player for the macOS menu bar, written in [Blood](https://github.com/anomalyco/blood).
 
-The menu bar shows the current song. Click it for a Liquid Glass panel with the cover, position, controls, volume, your playlists and a search. Right-click it to quit vein. The keyboard's play, next and previous keys work too, once vein has played something.
+The menu bar shows the current song. Click it for a small Liquid Glass player. Its two buttons at the bottom right open the queue, and your playlists with a search. Right-click it to quit vein. The keyboard's play, next and previous keys work too, once vein has played something.
 
 vein plays the music itself, so the Spotify app can stay closed. The sound comes from [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window. vein downloads it from Spotify the first time and again when a build expires, which happens every 90 days.
 
@@ -26,18 +26,23 @@ The key and this login stay in `~/Library/Application Support/vein/soloist`.
 
 vein shows your own playlists, private ones too, once it may read them. Spotify wants everyone to use their own app for this, so once:
 
-1. In vein, choose **Show all my playlists**, then **Open the page**. Create an app there with **Web API** and the redirect URI `vein-login://callback`.
+1. In vein, open the playlists and choose **Show all my playlists**, then **Open the page**. Create an app there with **Web API** and the redirect URI `vein-login://callback`.
 2. Copy its Client ID and choose **Log in with it**. Your browser shows Spotify's page and closes it when you agree.
 
 Then:
 
 - The search field looks through your playlists and all of Spotify. Inside a playlist, it looks through that playlist's songs.
 - Click a playlist to open it, or its play button to play it. Click a song to play it and what follows. Escape goes back.
-- **Add playlist** pins the playlist whose link you copied in Spotify to the top. This works without the login, but not for private playlists.
+- Point at a song and click the button at its end to add it to the queue.
+- **+** pins the playlist whose link you copied in Spotify to the top. This works without the login, but not for private playlists.
 
 Spotify doesn't tell what is in the playlists it makes itself, such as On Repeat. vein can only play those.
 
 The login is saved in `login.json` and the pins in `playlists.json`, both in `~/Library/Application Support/vein`. To sign out, quit vein and delete `login.json` and the `soloist` folder there. Never share them.
+
+## Queue
+
+The queue shows the songs you added first, then what follows in the playlist. Click one to skip ahead to it. That also drops the added songs before it. Spotify's player can't remove songs from the queue or move them.
 
 ## Code
 

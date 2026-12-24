@@ -117,19 +117,19 @@ pub fn State.has_more(s: State) -> bool {
     false
 }
 
-/// The line under the rows when there is no hint.
+/// The line under the rows, or empty when they say it all.
 pub fn State.status(s: State) -> str {
     if !s.logged_in() { return "" }
     if s.browse.opened.is_empty() {
-        if s.browse.query.trim().is_empty() { return if s.browse.library_at == 0 { "Loading your playlists…" } else { "${s.browse.library_total} playlists" } }
+        if s.browse.query.trim().is_empty() { return if s.browse.library_at == 0 { "Loading your playlists…" } else { "" } }
         if s.browse.found_for != s.browse.query.trim() || s.busy_searching() { return "Searching…" }
         return if s.shown_songs().is_empty() && s.shown_lists().is_empty() { "Nothing found" } else { "" }
     }
     if s.songs() is .Some(at) {
         let l = s.browse.lists[at]
-        if l.refused { return "Spotify doesn't show what's in its own playlists" }
+        if l.refused { return "Spotify hides this playlist's songs" }
         if !l.started { return "Loading the songs…" }
-        if s.browse.query.trim().is_empty() { return if l.total == 1 { "1 song" } else { "${l.total} songs" } }
+        if s.browse.query.trim().is_empty() { return if l.complete() && l.songs.is_empty() { "No songs here yet" } else { "" } }
         if !l.complete() { return "Searched ${l.read} of ${l.total} songs so far" }
         if s.shown_songs().is_empty() { return "Nothing found" }
     }
@@ -336,6 +336,7 @@ pub fn State.log_in(mut s: State, client: str) needs { Mac, std.sys.Random } {
 /// Spotify's login page came back with `url`, empty when the person closed it.
 pub fn State.returned(mut s: State, url: str) needs { Mac, std.sys.Fs } {
     s.open = true
+    s.page = .Library
     let attempt = std.mem.replace(mut s.account.attempt, Option<Attempt>.None)
     if attempt is .Some(a) {
         let code = query_value(url, "code")

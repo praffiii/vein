@@ -33,6 +33,8 @@ fn logged_in() -> vein.State needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock, s
 /// The same with both playlists read.
 fn with_library() -> vein.State needs { Spy, vein.Mac, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random } fails { std.sys.IoError } {
     let s = logged_in()?
+    s.link = .Playing
+    s.update(.Show { page: .Library })
     reply(mut s, 200, TOKENS)
     reply(mut s, 200, TWO_LISTS)
     let _ = Spy.asked()
@@ -62,16 +64,18 @@ test "a playlist's songs are searched to the last page and played inside the pla
         reply(mut s, 200, SONGS_2)
         let asked = fetched()
         assert asked.len() == 2 && asked[0].starts_with("playlists/b/items?limit=100&offset=0") && asked[1].starts_with("playlists/b/items?limit=100&offset=2")
-        assert s.shown_songs().len() == 2 && s.status() == "3 songs"
+        assert s.shown_songs().len() == 2 && s.status() == ""
         s.update(.Type { text: " étoile " })
         assert s.shown_songs().len() == 1 && s.shown_songs()[0].uri == "spotify:track:3"
         s.update(.PlaySong { uri: "spotify:track:3" })
         assert fetched() == ["me/player/play?device_id={\"context_uri\":\"spotify:playlist:b\",\"offset\":{\"uri\":\"spotify:track:3\"}}"]
-        // Escape clears the search, leaves the playlist, then closes the panel.
+        // Escape clears the search, leaves the playlist, goes back to the player, then closes the panel.
         s.update(.Back)
         assert s.browse.query == "" && s.browse.opened == "b"
         s.update(.Back)
-        assert s.browse.opened == "" && s.open
+        assert s.browse.opened == "" && s.page == .Library
+        s.update(.Back)
+        assert s.page == .Player && s.open
         s.update(.Back)
         assert !s.open
     }
@@ -110,7 +114,7 @@ test "a failing call is tried once more, then vein says so and waits for the per
         // Spotify's own playlists answer 404. They still play.
         s.update(.OpenList { id: "x" })
         reply(mut s, 404, "")
-        assert fetched().len() == 1 && s.status() == "Spotify doesn't show what's in its own playlists"
+        assert fetched().len() == 1 && s.status() == "Spotify hides this playlist's songs"
         s.update(.PlayList { id: "x" })
         assert Spy.asked().contains(tell(.PlayUri { uri: "spotify:playlist:x" }))
     }

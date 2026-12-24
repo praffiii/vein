@@ -64,7 +64,7 @@ flowchart LR
 2. vein tells Soloist what to play, over a connection that stays on your Mac. For some songs it asks Spotify's Web API to start them on Soloist instead.
 3. Soloist gets the song from Spotify and plays it. It is logged in with your Premium account, and Spotify sees it as a device called "vein".
 
-vein starts Soloist when it opens and stops it when it quits. It downloads Soloist from Spotify the first time, and again when a build expires, which happens every 90 days. So vein needs the internet and your Premium account, but not the Spotify app.
+vein starts Soloist when it opens and stops it when it quits. It downloads Soloist from Spotify the first time, and again when a build expires, which happens every 90 days. So vein needs the internet and your Premium account. It needs a Spotify app only once, on this Mac or a phone, to connect your account.
 
 ## Install
 

@@ -1,0 +1,41 @@
+namespace vein.tests
+
+const ID: str = "37i9dQZF1DXcBWIGoYBM5M"
+
+test "every form Spotify copies gives the playlist id" {
+    for link in [
+        "https://open.spotify.com/playlist/$ID",
+        "https://open.spotify.com/playlist/$ID?si=0a1b2c3d",
+        "https://open.spotify.com/intl-id/playlist/$ID?si=0a1b2c3d",
+        "  spotify:playlist:$ID\n",
+    ] {
+        assert vein.playlist_id(link) == .Some(ID.clone())
+    }
+}
+
+test "anything else on the clipboard is refused" {
+    for link in [
+        "",
+        "hello",
+        "https://open.spotify.com/",
+        "https://open.spotify.com/track/$ID",
+        "https://open.spotify.com/playlist/",
+        "https://open.spotify.com/playlist/$ID/extra",
+        "https://open.spotify.com.evil.test/playlist/$ID",
+        "http://open.spotify.com/playlist/$ID",
+        "spotify:playlist:37i9dQZF1DXcBWIGoYBM5",
+        "spotify:playlist:37i9dQZF1DXcBWIGoYB\"5M",
+    ] {
+        assert vein.playlist_id(link) is .None
+    }
+}
+
+test "pins survive a save and a load" {
+    provide { std.sys.MemFs } {
+        let path = "/home/vein/playlists.json"
+        assert vein.load_playlists(path)?.is_empty()
+        let pins: Vec<vein.Playlist> = [vein.Playlist { id: ID.clone(), name: "Kopi \"pagi\" ☕", cover: "https://i.scdn.co/image/a" }]
+        vein.save_playlists(path, pins)?
+        assert vein.load_playlists(path)? == pins
+    }
+}

@@ -52,7 +52,7 @@ The Spotify app also does much more. vein has no podcasts, lyrics, downloads for
 The Spotify app is a window and a player in one. vein replaces the window and leaves the playing to [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist), Spotify's own player without a window.
 
 ```mermaid
-flowchart LR
+flowchart TD
     you([You]) --> vein[vein<br>logo and panel]
     vein -- play, pause, queue --> soloist[Soloist<br>hidden player]
     vein -- playlists, search, heart, plus --> api[Spotify's Web API]

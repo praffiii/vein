@@ -1,0 +1,267 @@
+/// How the panel looks, and the size it needs for what it shows.
+namespace vein
+
+priv const WIDTH: f32 = 344.0
+pub const RADIUS: f32 = 30.0
+priv const PAD: f32 = 16.0
+priv const GAP: f32 = 12.0
+priv const COVER: f32 = 88.0
+priv const SEEK: f32 = 36.0
+priv const CONTROLS: f32 = 58.0
+priv const VOLUME: f32 = 24.0
+priv const NOTICE: f32 = 132.0
+priv const LIST_HEAD: f32 = 41.0
+priv const ROW: f32 = 46.0
+priv const HINT: f32 = 26.0
+/// More pins than this scroll.
+priv const MAX_ROWS: u64 = 5
+/// Room for the names beside the cover, and for a playlist's name beside its own.
+priv const NAMES: f32 = 210.0
+priv const PIN_NAME: f32 = 218.0
+priv const INNER: f32 = 312.0
+priv const THUMB_W: f32 = 20.0
+priv const THUMB_H: f32 = 14.0
+
+@derive(Copy)
+struct Palette { ink: ui.Color, dim: ui.Color, track: ui.Color, fill: ui.Color, press: ui.Color, accent: ui.Color }
+
+priv fn palette(dark: bool) -> Palette {
+    Palette {
+        ink: ink(dark, 1.0)
+        dim: ink(dark, 0.78)
+        track: ink(dark, if dark { 0.28 } else { 0.22 })
+        fill: ink(dark, if dark { 0.14 } else { 0.09 })
+        press: ink(dark, if dark { 0.22 } else { 0.16 })
+        accent: ui.Color.from_rgb(if dark { 0xffb38f } else { 0x9a3412 }, 1.0)
+    }
+}
+
+/// The text color, see-through by `alpha`. The window stores light in linear steps and macOS blends
+/// it over the glass in sRGB steps, so white needs a lower alpha to look right. Near-black doesn't.
+priv fn ink(dark: bool, alpha: f64) -> ui.Color {
+    if dark { ui.Color.from_rgb(0xffffff, std.f64.pow(alpha, 2.2).to_f32()) } else { ui.Color.from_rgb(0x101820, alpha.to_f32()) }
+}
+
+/// The line under the playlists, or empty when there is nothing to say.
+priv fn hint_text(s: State) -> str {
+    if s.hint.is_empty() && s.pins.is_empty() { NOT_A_LINK.clone() } else { s.hint.clone() }
+}
+
+priv fn has_playlists(s: State) -> bool { s.link is .Playing || s.link is .Stopped }
+
+priv fn list_height(s: State) -> f32 { std.num.min(s.pins.len(), MAX_ROWS).to_f32() * ROW }
+
+pub fn panel_size(s: State) -> ui.app.Size {
+    let top = if s.link is .Playing { COVER + SEEK + CONTROLS + VOLUME + GAP * 3.0 } else { NOTICE }
+    let hint = if hint_text(s).is_empty() { 0.0 } else { HINT }
+    let lists = if has_playlists(s) { GAP + LIST_HEAD + list_height(s) + hint } else { 0.0 }
+    ui.app.Size { w: WIDTH, h: PAD * 2.0 + top + lists }
+}
+
+/// Centered under the menu bar item, but never off the screen's right edge.
+pub fn panel_origin(s: State) -> ui.app.Point {
+    let x = std.num.min(s.anchor_x.to_f32() - WIDTH / 2.0, s.screen_right.to_f32() - WIDTH - 8.0)
+    ui.app.Point { x, y: s.anchor_y.to_f32() - 8.0 - panel_size(s).h }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let c = palette(s.dark)
+    v.key(.Escape, ui.Mods {}, .Close)
+    let root = v.style(ui.Style { pad: ui.Insets.all(PAD), color: .Some(c.ink) })
+    v.col("panel", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
+        match s.link {
+            .Playing => player(s, c, mut v)
+            .Stopped => notice(c, mut v, "Nothing is playing", "Play a song in Spotify, or pick a playlist.", "Open Spotify", .OpenSpotify)
+            .Closed => notice(c, mut v, "Spotify is closed", "vein controls the Spotify app, so it has to be open.", "Open Spotify", .OpenSpotify)
+            .Denied => notice(c, mut v, "vein can't control Spotify", "Turn on Spotify for vein in Privacy & Security, under Automation.", "Open System Settings", .OpenSettings)
+        }
+        if has_playlists(s) { playlists(s, c, mut v) }
+    }
+}
+
+/// Text on one line, cut with dots where it is wider than `width`.
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, width: f32, pt: f32, face: u8, color: ui.Color) {
+    let font = ui.Font.sized(pt, face)
+    let st = v.style(ui.Style { font, color: .Some(color) })
+    if v.measure_text(text, font) <= width { v.text(key, text, st); return }
+    // Measured by character: ui looks up new widths only a few times before it shows the frame.
+    let used = v.measure_text("…", font)
+    let end: u64 = 0
+    while end < text.len() {
+        let next = end + std.text.decode_char(text, end).len
+        used += v.measure_text(text[end..next].clone(), font)
+        if used > width { break }
+        end = next
+    }
+    let cut = text[0..end].clone()
+    v.text(key, "${cut.trim()}…", st)
+}
+
+/// A button that is only an icon. A screen reader hears `label`.
+priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, size: f32, pt: f32, ink: ui.Color, rest: ui.Color, c: Palette, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0), corners: .Circle
+            bg: .Some(rest), hover_bg: .Some(c.fill), pressed_bg: .Some(c.press)
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        v.col("icon", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.system_symbol("symbol", symbol, size, pt, ui.FACE_MEDIUM, ui.IconTint.Color { color: ink })
+        }
+    }
+}
+
+priv fn text_button(mut v: ui.View<Msg>, key: str, label: str, c: Palette, rest: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(c.ink), corners: .Capsule
+        pad: ui.Insets.xy(14.0, 7.0), bg: .Some(rest), hover_bg: .Some(c.fill), pressed_bg: .Some(c.press)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, st, move msg)
+}
+
+/// A picture, or a note on a plain square until it has loaded.
+priv fn picture(mut v: ui.View<Msg>, image: ui.ImageId, size: f32, radius: f32, c: Palette) {
+    let st = v.style(ui.Style { radius, clip_children: true, bg: .Some(c.fill) })
+    v.stack("cover", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st }) { mut v =>
+        v.decorative()
+        if image.is_none() {
+            v.system_symbol("note", "music.note", size, size * 0.4, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.dim })
+        } else {
+            let round = v.style(ui.Style { radius })
+            v.image_styled("image", ui.Size { w: size, h: size }, image, round)
+        }
+    }
+}
+
+/// A slider over 0 to 1, `width` points wide. `done` is false while the pointer still drags it.
+priv fn slider(mut v: ui.View<Msg>, key: str, label: str, value: str, at: f32, width: f32, c: Palette, send: |f32, bool| -> Msg) {
+    let ratio = ui.clamp01(at)
+    let left = (width - THUMB_W) * ratio
+    let forward = send(ui.clamp01(ratio + 0.05), true)
+    let back = send(ui.clamp01(ratio - 0.05), true)
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: THUMB_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let action = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()) })
+        v.button_box("action", label, .Fill, .Fill, action, forward)
+        v.describe(0, value)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            let to = ui.clamp01((ev.x - ev.rect.x - THUMB_W / 2.0) / (width - THUMB_W))
+            .Some(send(to, ev.kind is .End || ev.kind is .Cancel))
+        })
+        v.on_key(.Left, ui.Mods {}, back)
+        v.on_key(.Right, ui.Mods {}, forward)
+        v.stack("bar", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.row("middle", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                let track = v.style(ui.Style { corners: .Capsule, bg: .Some(c.track), clip_children: true })
+                v.row("track", ui.Box { h: .Fixed { pt: 5.0 }, style: track }) { mut v =>
+                    let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(c.ink) })
+                    v.rect("fill", ui.Box { w: .Fixed { pt: left + THUMB_W / 2.0 }, h: .Fill, style: fill })
+                }
+            }
+            v.row("thumb_at", ui.Box { h: .Fill, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let thumb = v.style(ui.Style {
+                    corners: .Capsule, bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), focus_for: owner
+                    shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: 0.4
+                })
+                v.rect("thumb", ui.Box { w: .Fixed { pt: THUMB_W }, h: .Fixed { pt: THUMB_H }, style: thumb })
+            }
+        }
+    }
+}
+
+/// `seconds` as 3:07.
+pub fn clock(seconds: f64) -> str {
+    let s = seconds.to_u64()
+    let rest = s % 60
+    if rest < 10 { "${s / 60}:0$rest" } else { "${s / 60}:$rest" }
+}
+
+priv fn player(s: State, c: Palette, mut v: ui.View<Msg>) {
+    let clear = ui.Color.clear()
+    v.row("song", ui.Box { h: .Fixed { pt: COVER }, gap: 14.0, align: .Center }) { mut v =>
+        picture(mut v, s.cover(s.track.cover), COVER, 16.0, c)
+        v.col("names", ui.Box { gap: 3.0 }) { mut v =>
+            line(mut v, "title", s.track.title, NAMES, 18.0, ui.FACE_SEMIBOLD, c.ink)
+            line(mut v, "artist", s.track.artist, NAMES, 14.0, ui.FACE_REGULAR, c.ink)
+            line(mut v, "album", s.track.album, NAMES, 13.0, ui.FACE_REGULAR, c.dim)
+        }
+    }
+    let now = clock(s.position())
+    let length = clock(s.track.length)
+    let at = if s.track.length > 0.0 { (s.position() / s.track.length).to_f32() } else { 0.0 }
+    v.col("seek", ui.Box { h: .Fixed { pt: SEEK }, gap: 6.0 }) { mut v =>
+        slider(mut v, "position", "Position in song", "$now of $length", at, INNER, c, |to: f32, done: bool| -> Msg { .Seek { to: to.to_f64(), done } })
+        v.row("times", ui.Box { justify: .SpaceBetween }) { mut v =>
+            let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.dim) })
+            v.text("now", now, st)
+            v.text("length", length, st)
+        }
+    }
+    v.row("controls", ui.Box { h: .Fixed { pt: CONTROLS }, align: .Center, justify: .SpaceBetween }) { mut v =>
+        icon_button(mut v, "shuffle", if s.shuffle { "Turn shuffle off" } else { "Turn shuffle on" }, "shuffle", 44.0, 16.0, if s.shuffle { c.accent } else { c.dim }, clear, c, .Shuffle)
+        icon_button(mut v, "previous", "Previous song", "backward.fill", 44.0, 19.0, c.ink, clear, c, .Previous)
+        icon_button(mut v, "play", if s.track.paused { "Play" } else { "Pause" }, if s.track.paused { "play.fill" } else { "pause.fill" }, CONTROLS, 24.0, c.ink, c.fill, c, .PlayPause)
+        icon_button(mut v, "next", "Next song", "forward.fill", 44.0, 19.0, c.ink, clear, c, .Next)
+        icon_button(mut v, "repeat", if s.repeat { "Turn repeat off" } else { "Turn repeat on" }, "repeat", 44.0, 16.0, if s.repeat { c.accent } else { c.dim }, clear, c, .Repeat)
+    }
+    v.row("volume", ui.Box { h: .Fixed { pt: VOLUME }, gap: GAP, align: .Center }) { mut v =>
+        v.system_symbol("speaker", "speaker.wave.2.fill", 20.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: c.ink })
+        v.decorative()
+        slider(mut v, "level", "Volume", "${s.volume}%", s.volume.to_f32() / 100.0, INNER - 20.0 - GAP, c, |to: f32, _done: bool| -> Msg { .Volume { to: std.f32.round(to * 100.0).to_u64() } })
+    }
+}
+
+priv fn notice(c: Palette, mut v: ui.View<Msg>, title: str, body: str, action: str, move msg: Msg) {
+    v.col("notice", ui.Box { h: .Fixed { pt: NOTICE }, gap: 6.0 }) { mut v =>
+        line(mut v, "title", title, INNER, 18.0, ui.FACE_SEMIBOLD, c.ink)
+        let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(c.dim) })
+        v.text("body", body, st)
+        v.space()
+        text_button(mut v, "action", action, c, c.fill, move msg)
+    }
+}
+
+priv fn playlists(s: State, c: Palette, mut v: ui.View<Msg>) {
+    v.col("playlists", ui.Box {}) { mut v =>
+        let rule = v.style(ui.Style { bg: .Some(c.track) })
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+        v.row("head", ui.Box { h: .Fixed { pt: LIST_HEAD - 1.0 }, align: .End }) { mut v =>
+            v.row("line", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                line(mut v, "title", "Playlists", INNER, 14.0, ui.FACE_SEMIBOLD, c.ink)
+                v.space()
+                text_button(mut v, "add", "Add playlist", c, ui.Color.clear(), .Add)
+            }
+        }
+        v.scroll("pins", ui.Box { h: .Fixed { pt: list_height(s) } }) { mut v =>
+            for i in 0..s.pins.len() { pin_row(s, i, c, mut v) }
+        }
+        let hint = hint_text(s)
+        if !hint.is_empty() {
+            v.row("hint", ui.Box { h: .Fixed { pt: HINT }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                line(mut v, "text", hint, INNER - 12.0, 13.0, ui.FACE_REGULAR, c.dim)
+            }
+        }
+    }
+}
+
+priv fn pin_row(s: State, i: u64, c: Palette, mut v: ui.View<Msg>) {
+    let pin = s.pins[i]
+    let hovered = v.hover_within(v.scope_id().index(i))
+    v.stack_ix(i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+        let play = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0), radius: 14.0
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(c.fill), pressed_bg: .Some(c.press)
+        })
+        v.button_box("play", "Play ${pin.name}", .Fill, .Fill, play, .Play { pin: i })
+        v.row("look", ui.Box { h: .Fill, gap: 11.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 42.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            picture(mut v, s.cover(pin.cover), 34.0, 9.0, c)
+            line(mut v, "name", pin.name, PIN_NAME, 14.0, ui.FACE_REGULAR, c.ink)
+        }
+        v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            icon_button(mut v, "remove", "Remove ${pin.name}", "xmark", 34.0, 12.0, if hovered { c.ink } else { ui.Color.clear() }, ui.Color.clear(), c, .Remove { pin: i })
+        }
+    }
+}

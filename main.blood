@@ -1,0 +1,65 @@
+/// The panel's window and the loop that keeps it, the menu bar and Spotify in step.
+namespace vein
+
+priv const PANEL: ui.app.Main = ui.app.MAIN
+
+priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(PANEL, "vein", ui.app.WindowSpec {
+        kind: .FloatingPanel { size: panel_size(s), origin: .Some(panel_origin(s)), close: .Ask, visible: s.open }
+        theme: if s.dark { .Dark } else { .Light }
+    })
+    sh.on_change(|info: ui.WindowInfo| -> Msg { .Focus { on: info.focused } })
+    sh.on_close(.Close)
+    sh.fd(s.wake_fd, .Wake)
+    if s.open && s.link is .Playing && !s.track.paused { sh.every("tick", std.time.millis(500), .Tick) }
+}
+
+/// Moves covers macOS has loaded into the window, and drops the ones nothing shows any more.
+priv fn upload_covers(mut s: State, mut window: ui.Window) needs { MacSys, ui.WindowHost } {
+    for url in std.mem.take(mut s.arrived) {
+        let pixels = Vec.filled<u8>(COVER_PX * COVER_PX * 4, 0)
+        if MacSys.take_cover(std.bytes.of_str(url), mut pixels) == 0 || !s.cover(url).is_none() { continue }
+        s.covers.push(Cover { url: url.clone(), image: window.upload_image(pixels, COVER_PX, COVER_PX) })
+    }
+    let kept: Vec<Cover> = []
+    for c in std.mem.take(mut s.covers) {
+        if s.uses_cover(c.url) { kept.push(Cover { url: c.url.clone(), image: c.image }) } else { window.release_image(c.image) }
+    }
+    s.covers = move kept
+}
+
+priv fn run(mut s: State) needs { MacSys, Mac, ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let glass_dark: Option<bool> = .None
+    while r.next(
+        mut s, shell,
+        |_id: ui.app.Main, s: State, mut v: ui.View<Msg>| { draw(s, mut v) },
+        |mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>| { s.update(msg, mut cmds) },
+    ) {
+        let restyle = glass_dark != .Some(s.dark)
+        if !restyle && s.arrived.is_empty() { continue }
+        let ready = r.with_window(PANEL) { mut window =>
+            if restyle {
+                let _ = window.set_glass(ui.GlassKnobs { appearance: if s.dark { .Dark } else { .Light }, ..ui.GlassKnobs.glass(.Regular, RADIUS) })
+            }
+            upload_covers(mut s, mut window)
+        }
+        if ready { glass_dark = .Some(s.dark) }
+        r.invalidate(PANEL)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { MacSys, Mac.Live, ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.is_empty() { return 1 }
+        let wake_fd = MacSys.start()
+        if wake_fd < 0 { return 1 }
+        let s = State { wake_fd, pins_path: "$home/Library/Application Support/vein/playlists.json" }
+        try { s.pins = load_playlists(s.pins_path)? } catch { _ => s.hint = "Couldn't read your playlists" }
+        run(mut s)
+        0
+    }
+}

@@ -10,6 +10,7 @@ A Spotify player for the macOS menu bar, written in [Blood](https://github.com/a
 - **Keep what you like.** The heart puts the song in your Liked Songs, the plus in one of your playlists.
 - **A queue.** See what comes next, add songs and skip ahead.
 - **Out of the way.** A small logo in the menu bar, which turns into the song's cover while it plays. Rest the pointer on it to see the current song, click it for the player, right-click it to quit.
+- **The color of the song.** The glass takes its color from the cover, and fades to the next one when the song changes.
 - **The keyboard's play, next and previous keys** work too, once vein has played something.
 
 ## vein and the Spotify app
@@ -117,6 +118,7 @@ The queue shows the songs you added first, then what follows in the playlist. Cl
 |---|---|
 | `main.blood` | the window and the main loop |
 | `panel.blood` | how the panel looks |
+| `tint.blood` | the color the panel takes from the song's cover |
 | `state.blood` | what every event and click does |
 | `browse.blood` | logging in, and going through playlists, albums, artists and search results |
 | `library.blood` | the calls to Spotify's Web API and what they answer |

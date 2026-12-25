@@ -3,6 +3,7 @@ namespace vein
 
 /// How long a hint stays.
 priv const HINT_NS: u64 = 4_000_000_000
+priv const FADE_MS: i64 = 16
 priv const PANEL: ui.app.Main = ui.app.MAIN
 
 priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -14,6 +15,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_close(.Close)
     sh.fd(s.wake_fd, .Wake)
     if s.open && s.link is .Playing && !s.track.paused { sh.every("tick", std.time.millis(500), .Tick) }
+    if s.open && s.tint != s.wanted_tint() { sh.every("fade", std.time.millis(FADE_MS), .Fade) }
     if s.open && !s.hint.is_empty() { sh.at("hint", s.hint_at + HINT_NS, .HideHint) }
     if s.logged_in() && s.browse.opened.is_empty() && !s.browse.query.trim().is_empty() && s.browse.query.trim() != s.browse.found_for {
         sh.at("search", s.browse.typed_at + TYPING_NS, .Search)
@@ -21,12 +23,12 @@ priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 /// Tinted towards the theme, so text stays readable over a window of the opposite brightness.
-priv fn glass(dark: bool) -> ui.GlassKnobs {
+priv fn glass(dark: bool, tint: u32) -> ui.GlassKnobs {
     let base = ui.GlassKnobs.glass(.Regular, RADIUS)
     if dark {
-        ui.GlassKnobs { appearance: .Dark, tint_rgb: 0x101820, tint_alpha: 0.5, ..base }
+        ui.GlassKnobs { appearance: .Dark, tint_rgb: tint, tint_alpha: 0.75, ..base }
     } else {
-        ui.GlassKnobs { appearance: .Light, tint_rgb: 0xffffff, tint_alpha: 0.6, ..base }
+        ui.GlassKnobs { appearance: .Light, tint_rgb: tint, tint_alpha: 0.6, ..base }
     }
 }
 
@@ -37,7 +39,10 @@ priv fn upload_covers(mut s: State, mut window: ui.Window) needs { MacSys, ui.Wi
         let pixels = Vec.filled<u8>(a.px * a.px * 4, 0)
         if MacSys.take_cover(std.bytes.of_str(a.url), mut pixels) == 0 { continue }
         for i in 0..s.covers.len() {
-            if s.covers[i].url == a.url && s.covers[i].image.is_none() { s.covers[i].image = window.upload_image(pixels, a.px, a.px) }
+            if s.covers[i].url == a.url && s.covers[i].image.is_none() {
+                s.covers[i].image = window.upload_image(pixels, a.px, a.px)
+                s.covers[i].color = main_color(pixels)
+            }
         }
     }
 }
@@ -46,21 +51,23 @@ priv fn run(mut s: State) needs { MacSys, Mac, ui.WindowHost, std.sys.Fs, std.sy
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
-    let glass_dark: Option<bool> = .None
+    let drawn: Option<(bool, u32)> = .None
     while r.next(
         mut s, shell,
         |_id: ui.app.Main, s: State, mut v: ui.View<Msg>| { draw(s, mut v) },
         |mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>| { s.update(msg) },
     ) {
-        let restyle = glass_dark != .Some(s.dark)
-        if !restyle && s.arrived.is_empty() { continue }
+        // Nobody sees a fade while the panel is closed.
+        if !s.open { s.tint = s.wanted_tint() }
+        if drawn == .Some((s.dark, s.tint)) && s.arrived.is_empty() { continue }
         let ready = r.with_window(PANEL) { mut window =>
-            if restyle {
-                let _ = window.set_glass(glass(s.dark))
-            }
             upload_covers(mut s, mut window)
+            if !s.open { s.tint = s.wanted_tint() }
+            if drawn != .Some((s.dark, s.tint)) {
+                let _ = window.set_glass(glass(s.dark, s.tint))
+            }
         }
-        if ready { glass_dark = .Some(s.dark) }
+        if ready { drawn = .Some((s.dark, s.tint)) }
         r.invalidate(PANEL)
     }
 }

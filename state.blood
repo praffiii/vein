@@ -39,7 +39,7 @@ pub enum Page { Player, Library, Queue, Choose }
 pub struct Queued { pub song: Song, pub added: bool }
 
 /// A cover, whose image is none while it loads. After `failed`, vein tries again when the panel opens.
-pub struct Cover { pub url: str, pub image: ui.ImageId, pub failed: bool = false }
+pub struct Cover { pub url: str, pub image: ui.ImageId, pub failed: bool = false, pub color: Option<u32> = .None }
 
 /// A cover macOS has loaded that the window hasn't uploaded yet.
 pub struct Arrived { pub url: str, pub px: u64 }
@@ -81,6 +81,8 @@ pub struct State {
     pub browse: Browse = Browse {}
 
     pub dark: bool = true
+    /// The tint of the glass, on its way to `State.wanted_tint`.
+    pub tint: u32 = tint(.None, true)
     pub open: bool = false
     pub focused: bool = false
     pub closed_at: u64 = 0
@@ -93,6 +95,8 @@ pub struct State {
 pub enum Msg {
     Wake
     Tick
+    /// The glass fades a step further.
+    Fade
     Focus { on: bool }
     Close
     PlayPause
@@ -166,6 +170,16 @@ pub fn State.cover(s: State, url: str) -> ui.ImageId {
     ui.ImageId.none()
 }
 
+/// The tint for the current song. While its cover loads, the glass stays as it is.
+pub fn State.wanted_tint(s: State) -> u32 {
+    if s.link is .Playing {
+        for c in s.covers {
+            if c.url == s.track.cover { return if c.image.is_none() && !c.failed { s.tint } else { tint(c.color, s.dark) } }
+        }
+    }
+    tint(.None, s.dark)
+}
+
 /// Blood's window holds 256 images and refuses more.
 pub const MAX_COVERS: u64 = 250
 
@@ -192,7 +206,7 @@ pub fn State.load_covers(mut s: State) needs { Mac } {
     }
     if s.covers.len() + missing.len() > MAX_COVERS {
         for c in std.mem.take(mut s.covers) {
-            if wanted.contains(c.url) { s.covers.push(Cover { url: c.url.clone(), image: c.image, failed: c.failed }) } else if !c.image.is_none() { s.dropped.push(c.image) }
+            if wanted.contains(c.url) { s.covers.push(Cover { url: c.url.clone(), image: c.image, failed: c.failed, color: c.color }) } else if !c.image.is_none() { s.dropped.push(c.image) }
         }
     }
     for url in missing {
@@ -243,7 +257,7 @@ priv fn State.receive(mut s: State, move event: Event) needs { Mac, std.sys.Fs }
             s.screen_right = right
             s.open = true
             s.hint_at = s.now
-            for c in std.mem.take(mut s.covers) { if !c.failed { s.covers.push(Cover { url: c.url.clone(), image: c.image }) } }
+            for c in std.mem.take(mut s.covers) { if !c.failed { s.covers.push(Cover { url: c.url.clone(), image: c.image, color: c.color }) } }
             s.refresh_library()
         }
         .Appearance { dark } => s.dark = dark
@@ -365,6 +379,7 @@ priv fn handle(mut s: State, msg: Msg) needs { Mac, std.sys.Fs, std.sys.Random }
     match msg {
         .Wake => receive_all(mut s)
         .Tick => {}
+        .Fade => s.tint = faded(s.tint, s.wanted_tint())
         .Focus { on } => if s.focused && !on { close(mut s) } else { s.focused = on }
         .Close => close(mut s)
         .PlayPause => {

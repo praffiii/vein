@@ -1,0 +1,62 @@
+namespace vein.tests
+
+/// `count` pixels of the color `rgb`.
+fn pixels(mut out: Vec<u8>, rgb: u32, count: u64) {
+    for _ in 0..count {
+        for shift in [16u32, 8u32, 0u32] { out.push(((rgb >> shift) & 0xff).to_u8()) }
+        out.push(255)
+    }
+}
+
+test "a cover's color is the hue there is most of, and gray covers have none" {
+    let cover: Vec<u8> = []
+    pixels(mut cover, 0xffffff, 500)
+    pixels(mut cover, 0x2040c0, 300)
+    pixels(mut cover, 0xd02020, 200)
+    assert vein.main_color(cover) == .Some(0x2040c0)
+
+    // Two reds on either side of where the color wheel starts count as one.
+    let reds: Vec<u8> = []
+    pixels(mut reds, 0xd02028, 200)
+    pixels(mut reds, 0xd02820, 200)
+    pixels(mut reds, 0x2040c0, 300)
+    assert vein.main_color(reds) == .Some(0xd02424)
+
+    let gray: Vec<u8> = []
+    pixels(mut gray, 0x808488, 990)
+    pixels(mut gray, 0xff0000, 10)
+    assert vein.main_color(gray).is_none()
+    assert vein.main_color([]).is_none()
+}
+
+fn part(rgb: u32, shift: u32) -> f64 { std.f64.pow(((rgb >> shift) & 0xff).to_f64() / 255.0, 2.2) }
+fn light(rgb: u32) -> f64 { 0.2126 * part(rgb, 16) + 0.7152 * part(rgb, 8) + 0.0722 * part(rgb, 0) }
+
+test "every tint is equally bright, so text reads as well on all of them" {
+    for color in [0xffee00u32, 0x0000ffu32, 0xff0000u32, 0x200010u32, 0x00ff80u32] {
+        assert std.f64.abs(light(vein.tint(.Some(color), true)) - 0.022) < 0.003
+        assert light(vein.tint(.Some(color), false)) > 0.79
+    }
+    assert vein.tint(.None, true) == 0x101820 && vein.tint(.None, false) == 0xffffff
+}
+
+test "the glass fades to the song's color, and back when the song has none" {
+    provide { SpyMem(), FakeMac, std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let s = fresh()
+        hear(mut s, song())
+        let before = s.tint
+        // While the cover loads, nothing changes.
+        assert s.wanted_tint() == before
+        s.covers[0].image = ui.ImageId { raw: 1 }
+        s.covers[0].color = .Some(0xc02020)
+        let red = vein.tint(.Some(0xc02020), true)
+        assert s.wanted_tint() == red
+        s.update(.Fade)
+        assert s.tint != before && s.tint != red
+        for _ in 0..60 { s.update(.Fade) }
+        assert s.tint == red
+        s.covers[0].color = .None
+        for _ in 0..60 { s.update(.Fade) }
+        assert s.tint == before
+    }
+}

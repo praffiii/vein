@@ -1,0 +1,85 @@
+/// The color the glass takes from the song's cover. Colors are packed sRGB, `0xRRGGBB`.
+namespace vein
+
+/// How many groups of similar hues the pixels are sorted into. Red is in the middle of the first.
+priv const HUES: u64 = 24
+/// Pixels closer to gray than this don't count.
+priv const MIN_CHROMA: f64 = 32.0
+/// A cover with less color than this share of the most there could be is a gray one.
+priv const MIN_COLOR: f64 = 0.04
+/// Every tint is as bright as this, 0 black and 1 white, so that text reads as well on all of them.
+priv const DARK_LIGHT: f64 = 0.022
+priv const LIGHT_LIGHT: f64 = 0.8
+/// How much more colorful than the cover a dark tint is.
+priv const RICHER: f64 = 1.7
+
+/// The hue there is most of in a cover's RGBA8 pixels, or none when the cover is gray.
+pub fn main_color(pixels: [u8]) -> Option<u32> {
+    let weight = Vec.filled<f64>(HUES, 0.0)
+    let red = Vec.filled<f64>(HUES, 0.0)
+    let green = Vec.filled<f64>(HUES, 0.0)
+    let blue = Vec.filled<f64>(HUES, 0.0)
+    let all = 0.0
+    for i in 0..pixels.len() / 4 {
+        let r = pixels[i * 4].to_f64()
+        let g = pixels[i * 4 + 1].to_f64()
+        let b = pixels[i * 4 + 2].to_f64()
+        let most = std.num.max(r, std.num.max(g, b))
+        let chroma = most - std.num.min(r, std.num.min(g, b))
+        if chroma < MIN_CHROMA { continue }
+        // Around the color wheel, from 0 to 6.
+        let hue = if most == r { (g - b) / chroma + 6.0 } else if most == g { (b - r) / chroma + 2.0 } else { (r - g) / chroma + 4.0 }
+        let at = (hue * HUES.to_f64() / 6.0 + 0.5).to_u64() % HUES
+        weight[at] += chroma
+        red[at] += r * chroma
+        green[at] += g * chroma
+        blue[at] += b * chroma
+        all += chroma
+    }
+    if all <= MIN_COLOR * 255.0 * (pixels.len() / 4).to_f64() { return .None }
+    let best: u64 = 0
+    for i in 1..HUES { if weight[i] > weight[best] { best = i } }
+    let w = weight[best]
+    .Some(packed(red[best] / w, green[best] / w, blue[best] / w))
+}
+
+/// `color` as a tint for dark or light glass. Without a color it is vein's own.
+pub fn tint(color: Option<u32>, dark: bool) -> u32 {
+    if color is .Some(rgb) {
+        let r = linear(channel(rgb, 16))
+        let g = linear(channel(rgb, 8))
+        let b = linear(channel(rgb, 0))
+        let light = std.num.max(0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0001)
+        if dark {
+            // Dark colors look grayer than they are, so these move away from gray first.
+            let r = std.num.max(light + (r - light) * RICHER, 0.0)
+            let g = std.num.max(light + (g - light) * RICHER, 0.0)
+            let b = std.num.max(light + (b - light) * RICHER, 0.0)
+            let k = DARK_LIGHT / (0.2126 * r + 0.7152 * g + 0.0722 * b)
+            return packed(encoded(r * k), encoded(g * k), encoded(b * k))
+        }
+        // White goes in until it is bright enough.
+        let k = std.num.min((1.0 - LIGHT_LIGHT) / (1.0 - std.num.min(light, 0.99)), 1.0)
+        return packed(encoded(1.0 - (1.0 - r) * k), encoded(1.0 - (1.0 - g) * k), encoded(1.0 - (1.0 - b) * k))
+    }
+    if dark { 0x101820 } else { 0xffffff }
+}
+
+/// One step of a fade from `from` to `to`. Repeated, it always gets there.
+pub fn faded(from: u32, to: u32) -> u32 { packed(nearer(from, to, 16), nearer(from, to, 8), nearer(from, to, 0)) }
+
+priv fn nearer(from: u32, to: u32, shift: u32) -> f64 {
+    let a = channel(from, shift)
+    let b = channel(to, shift)
+    if std.f64.abs(b - a) < 4.0 { b } else { a + (b - a) * 0.15 }
+}
+
+priv fn channel(rgb: u32, shift: u32) -> f64 { ((rgb >> shift) & 0xff).to_f64() }
+
+priv fn packed(r: f64, g: f64, b: f64) -> u32 { (byte(r) << 16) | (byte(g) << 8) | byte(b) }
+
+priv fn byte(x: f64) -> u32 { std.f64.round(std.num.min(std.num.max(x, 0.0), 255.0)).to_u32() }
+
+/// Between an sRGB channel, 0 to 255, and the light it stands for, 0 to 1.
+priv fn linear(x: f64) -> f64 { std.f64.pow(x / 255.0, 2.2) }
+priv fn encoded(x: f64) -> f64 { std.f64.pow(std.num.min(x, 1.0), 1.0 / 2.2) * 255.0 }

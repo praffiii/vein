@@ -93,18 +93,6 @@ static void take_media_keys(void) {
     }];
 }
 
-void vein_now_playing(const uint8_t *title, size_t title_n, const uint8_t *artist, size_t artist_n, double length, double position, uint32_t paused) {
-    MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
-    center.nowPlayingInfo = @{
-        MPMediaItemPropertyTitle : text_of(title, title_n),
-        MPMediaItemPropertyArtist : text_of(artist, artist_n),
-        MPMediaItemPropertyPlaybackDuration : @(length),
-        MPNowPlayingInfoPropertyElapsedPlaybackTime : @(position),
-        MPNowPlayingInfoPropertyPlaybackRate : @(paused ? 0.0 : 1.0),
-    };
-    center.playbackState = paused ? MPNowPlayingPlaybackStatePaused : MPNowPlayingPlaybackStatePlaying;
-}
-
 void vein_keep_volume(uint32_t percent) { [NSUserDefaults.standardUserDefaults setInteger:percent forKey:@"volume"]; }
 
 void vein_start_player(const uint8_t *key, size_t n) {
@@ -204,6 +192,80 @@ size_t vein_take_cover(const uint8_t *address, size_t n, uint8_t *out, size_t ca
     if (!pixels || pixels.length > cap) return 0;
     memcpy(out, pixels.bytes, pixels.length);
     return pixels.length;
+}
+
+// ---- What macOS shows as playing ----
+
+// Used on the main thread only. The artwork is nil until the cover at g_artwork_url has arrived.
+static NSString *g_artwork_url;
+static MPMediaItemArtwork *g_artwork;
+static NSImage *g_logo;
+static NSImage *g_menu_cover; // Comes and goes with g_artwork.
+static bool g_playing;
+
+// The menu bar shows the cover while a song plays, and the logo otherwise.
+static void update_item(void) {
+    NSImage *image = g_playing && g_menu_cover ? g_menu_cover : g_logo;
+    if (g_item.button.image != image) g_item.button.image = image;
+}
+
+static NSImage *menu_cover(NSImage *cover) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:4 yRadius:4] addClip];
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+        NSSize all = cover.size;
+        CGFloat side = MIN(all.width, all.height);
+        NSRect middle = NSMakeRect((all.width - side) / 2, (all.height - side) / 2, side, side);
+        [cover drawInRect:r fromRect:middle operation:NSCompositingOperationSourceOver fraction:1];
+        return YES;
+    }];
+    image.accessibilityDescription = @"vein";
+    return image;
+}
+
+static void load_artwork(NSString *address) {
+    g_artwork_url = address;
+    g_artwork = nil;
+    g_menu_cover = nil;
+    NSURL *url = [NSURL URLWithString:address];
+    if (!url || !is_cover_url(url)) return;
+    download(url, ^(NSData *file) {
+        NSImage *image = file ? [[NSImage alloc] initWithData:file] : nil;
+        if (!image) return;
+        // By itself it goes by the file's DPI, and macOS would show some covers small and blurred.
+        image.size = NSMakeSize(image.representations[0].pixelsWide, image.representations[0].pixelsHigh);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![address isEqualToString:g_artwork_url]) return; // Another song plays by now.
+            g_artwork = [[MPMediaItemArtwork alloc] initWithBoundsSize:image.size requestHandler:^(CGSize size) {
+                (void)size;
+                return image;
+            }];
+            // An image of its own, because macOS asks for the other one on any thread.
+            g_menu_cover = menu_cover([[NSImage alloc] initWithData:file]);
+            update_item();
+            NSMutableDictionary *info = [MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo mutableCopy];
+            info[MPMediaItemPropertyArtwork] = g_artwork;
+            MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = info;
+        });
+    });
+}
+
+void vein_now_playing(const uint8_t *title, size_t title_n, const uint8_t *artist, size_t artist_n, const uint8_t *cover, size_t cover_n, double length, double position, uint32_t paused) {
+    NSString *address = text_of(cover, cover_n);
+    if (![address isEqualToString:g_artwork_url]) load_artwork(address);
+    g_playing = !paused;
+    update_item();
+    NSMutableDictionary *info = [@{
+        MPMediaItemPropertyTitle : text_of(title, title_n),
+        MPMediaItemPropertyArtist : text_of(artist, artist_n),
+        MPMediaItemPropertyPlaybackDuration : @(length),
+        MPNowPlayingInfoPropertyElapsedPlaybackTime : @(position),
+        MPNowPlayingInfoPropertyPlaybackRate : @(paused ? 0.0 : 1.0),
+    } mutableCopy];
+    info[MPMediaItemPropertyArtwork] = g_artwork;
+    MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+    center.nowPlayingInfo = info;
+    center.playbackState = paused ? MPNowPlayingPlaybackStatePaused : MPNowPlayingPlaybackStatePlaying;
 }
 
 // Asks Spotify's public oEmbed service for a playlist's name and cover. It needs no login.
@@ -327,10 +389,10 @@ int32_t vein_start(void) {
     g_target = target;
     g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSStatusBarButton *button = g_item.button;
-    NSImage *logo = [[NSImage alloc] initWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"logo" ofType:@"svg"]];
-    logo.template = YES;
-    logo.accessibilityDescription = @"vein";
-    button.image = logo;
+    g_logo = [[NSImage alloc] initWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"logo" ofType:@"svg"]];
+    g_logo.template = YES;
+    g_logo.accessibilityDescription = @"vein";
+    update_item();
     button.target = target;
     button.action = @selector(click:);
     [button sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseUp];
@@ -358,7 +420,13 @@ size_t vein_next(uint8_t *out, size_t cap) {
     return event.length;
 }
 
-void vein_set_title(const uint8_t *title, size_t n) { g_item.button.toolTip = n ? text_of(title, n) : @"vein"; }
+// An empty title means that there is no song.
+void vein_set_title(const uint8_t *title, size_t n) {
+    g_item.button.toolTip = n ? text_of(title, n) : @"vein";
+    if (n) return;
+    g_playing = false;
+    update_item();
+}
 
 size_t vein_clipboard(uint8_t *out, size_t cap) {
     NSData *text = [[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];

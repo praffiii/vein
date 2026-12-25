@@ -42,7 +42,7 @@ fn song() -> vein.Event { .Heard { text: PLAYBACK.clone() } }
 fn tell(command: vein.Command) -> vein.Request { .Tell { command: command.clone() } }
 
 fn now_playing(position: f64, paused: bool) -> vein.Request {
-    .NowPlaying { title: "Slow Orbit", artist: "North Pier, Ada", length: 200.0, position, paused }
+    .NowPlaying { title: "Slow Orbit", artist: "North Pier, Ada", cover: "https://i.scdn.co/image/a", length: 200.0, position, paused }
 }
 
 fn fresh() -> vein.State { vein.State { wake_fd: 0, folder: "/home/vein" } }

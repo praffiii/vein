@@ -8,7 +8,7 @@ pub enum Request {
     Title { text: str }
     Tell { command: Command }
     /// What macOS shows as playing. The keyboard's media keys go to the app that says this last.
-    NowPlaying { title: str, artist: str, length: f64, position: f64, paused: bool }
+    NowPlaying { title: str, artist: str, cover: str, length: f64, position: f64, paused: bool }
     /// Runs the player with the key it already has.
     StartPlayer
     /// Gives the player this Soloist API key, then runs it.
@@ -79,7 +79,7 @@ pub extern service MacSys {
     fn clipboard(mut out: [u8]) -> u64 = "vein_clipboard"
     fn set_title(title: [u8]) = "vein_set_title"
     fn tell(message: [u8]) = "vein_tell"
-    fn now_playing(title: [u8], artist: [u8], length: f64, position: f64, paused: u32) = "vein_now_playing"
+    fn now_playing(title: [u8], artist: [u8], cover: [u8], length: f64, position: f64, paused: u32) = "vein_now_playing"
     /// Runs the player, first saving `key` unless it is empty.
     fn start_player(key: [u8]) = "vein_start_player"
     fn keep_volume(percent: u32) = "vein_keep_volume"
@@ -97,8 +97,8 @@ pub layer Mac.Live: Mac needs { MacSys } {
         match request {
             .Title { text } => MacSys.set_title(std.bytes.of_str(text))
             .Tell { command } => for m in command.messages() { MacSys.tell(std.bytes.of_str(m)) }
-            .NowPlaying { title, artist, length, position, paused } => {
-                MacSys.now_playing(std.bytes.of_str(title), std.bytes.of_str(artist), length, position, if paused { 1 } else { 0 })
+            .NowPlaying { title, artist, cover, length, position, paused } => {
+                MacSys.now_playing(std.bytes.of_str(title), std.bytes.of_str(artist), std.bytes.of_str(cover), length, position, if paused { 1 } else { 0 })
             }
             .StartPlayer => MacSys.start_player([])
             .SetUpPlayer { key } => MacSys.start_player(std.bytes.of_str(key))

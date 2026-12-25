@@ -334,7 +334,7 @@ priv fn receive_all(mut s: State) needs { Mac, std.sys.Fs } {
 priv fn show_playing(s: State) needs { Mac } {
     if !(s.link is .Playing) { return }
     let t = s.track
-    Mac.ask(.NowPlaying { title: t.title.clone(), artist: t.artist.clone(), length: t.length, position: s.position(), paused: t.paused })
+    Mac.ask(.NowPlaying { title: t.title.clone(), artist: t.artist.clone(), cover: t.cover.clone(), length: t.length, position: s.position(), paused: t.paused })
 }
 
 /// Shown at once. The player's answer then confirms or corrects it.

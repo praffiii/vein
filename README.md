@@ -9,7 +9,7 @@ A Spotify player for the macOS menu bar, written in [Blood](https://github.com/a
 - **All of Spotify.** Search for songs, artists and albums.
 - **Keep what you like.** The heart puts the song in your Liked Songs, the plus in one of your playlists.
 - **A queue.** See what comes next, add songs and skip ahead.
-- **Out of the way.** A small logo in the menu bar. Rest the pointer on it to see the current song, click it for the player, right-click it to quit.
+- **Out of the way.** A small logo in the menu bar, which turns into the song's cover while it plays. Rest the pointer on it to see the current song, click it for the player, right-click it to quit.
 - **The keyboard's play, next and previous keys** work too, once vein has played something.
 
 ## vein and the Spotify app

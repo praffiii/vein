@@ -1,7 +1,7 @@
 /// `vein`: a Spotify player that lives in the macOS menu bar.
 Package {
     name: "vein"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "vein.main"
     toolchain: "0.0.21"
     deps: [

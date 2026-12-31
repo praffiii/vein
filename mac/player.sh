@@ -24,7 +24,8 @@ chmod 700 "$home"
 key=
 if [ "$1" = setup ]; then read -r key; fi
 exec 3<&0 </dev/null
-{ cat <&3 >/dev/null; pkill -P $$; } &
+# Soloist can hang while it stops, so it is killed after 5 seconds.
+{ cat <&3 >/dev/null; pkill -P $$; sleep 5; pkill -KILL -P $$; } &
 exec 3<&-
 
 if [ -z "$key" ] && [ ! -f "$data/credentials/api_key" ]; then exit 3; fi

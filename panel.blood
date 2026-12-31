@@ -52,7 +52,7 @@ priv fn page_height(s: State) -> f32 {
     HEAD + if s.browse.connecting && s.page is .Library { NOTICE } else { rows_height(s) } + MINI
 }
 
-pub fn panel_size(s: State) -> ui.app.Size { ui.app.Size { w: WIDTH, h: PAD * 2.0 + page_height(s) } }
+pub fn panel_size(s: State) -> ui.Size { ui.Size { w: WIDTH, h: PAD * 2.0 + page_height(s) } }
 
 /// Centered under the menu bar item, but never off the screen's right edge.
 pub fn panel_origin(s: State) -> ui.app.Point {

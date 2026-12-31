@@ -74,7 +74,7 @@ Needs an Apple Silicon Mac with macOS 26 or newer, and Spotify Premium.
 1. [Download vein](https://github.com/praffiii/vein/releases/latest/download/vein.zip), unzip it and move it to Applications.
 2. Open it. macOS stops it the first time, because vein isn't signed with a paid Apple developer account. Go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
 
-Or build it yourself, with Xcode Command Line Tools and Blood 0.0.21:
+Or build it yourself, with Xcode Command Line Tools and Blood 0.0.28:
 
 ```sh
 tools/bundle.sh
